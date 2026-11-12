@@ -149,6 +149,7 @@ void POWER_MANAGEMENT_task(void * pvParameters)
     float last_known_asic_frequency = 0.0;
     bool is_paused = false;
     uint16_t asic_overheat_polls = 0;
+    uint16_t vr_overheat_polls = 0;
 
     uint8_t throttle_steps = 0;
     uint16_t throttle_hot_polls = 0;
@@ -204,7 +205,22 @@ void POWER_MANAGEMENT_task(void * pvParameters)
         }
         bool asic_overheat_confirmed = asic_overheat_polls >= ASIC_OVERHEAT_CONFIRM_POLLS;
 
-        if ((power_management->vr_temp > TPS546_THROTTLE_TEMP || asic_overheat_confirmed) && (power_management->frequency_value > 50 || power_management->voltage > 1000)) {
+        // Solo45 tune10: the regulator reading has to stay hot as long as the chip
+        // reading does. One garbled TPS546 read once put a cool Bitaxe (VR 62 C)
+        // into safe mode. The TPS546 still has its own hardware over-temperature cut.
+        if (power_management->vr_temp > TPS546_THROTTLE_TEMP) {
+            if (vr_overheat_polls < ASIC_OVERHEAT_CONFIRM_POLLS) {
+                vr_overheat_polls++;
+            }
+        } else {
+            if (vr_overheat_polls > 0) {
+                ESP_LOGW(TAG, "Ignored a brief high VR reading (%u polls)", vr_overheat_polls);
+            }
+            vr_overheat_polls = 0;
+        }
+        bool vr_overheat_confirmed = vr_overheat_polls >= ASIC_OVERHEAT_CONFIRM_POLLS;
+
+        if ((vr_overheat_confirmed || asic_overheat_confirmed) && (power_management->frequency_value > 50 || power_management->voltage > 1000)) {
             if (power_management->chip_temp2_avg > 0) {
                 ESP_LOGE(TAG, "OVERHEAT! VR: %fC ASIC1: %fC ASIC2: %fC", power_management->vr_temp, power_management->chip_temp_avg, power_management->chip_temp2_avg);
             } else {
@@ -212,6 +228,7 @@ void POWER_MANAGEMENT_task(void * pvParameters)
             }
 
             asic_overheat_polls = 0;
+            vr_overheat_polls = 0;
             last_known_asic_voltage = nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE);
             last_known_asic_frequency = nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY);
             nvs_config_set_bool(NVS_CONFIG_AUTO_FAN_SPEED, false);
@@ -252,7 +269,10 @@ void POWER_MANAGEMENT_task(void * pvParameters)
             }
             ESP_LOGI(TAG, "Temperature normalized after %d cooling cycles. Reinitializing ASIC...", cooling_cycles);
             
-            uint16_t reduced_voltage = last_known_asic_voltage > ASIC_REDUCTION ? last_known_asic_voltage - ASIC_REDUCTION : 1000;
+            // Solo45 tune10: come back 100 MHz slower but at the same voltage. Cutting the
+            // voltage too (stock behaviour) can drop it below what the chip needs, which
+            // stops hash domains; a lower clock at the same voltage is always stable.
+            uint16_t reduced_voltage = last_known_asic_voltage;
             float reduced_asic_frequency = last_known_asic_frequency > ASIC_REDUCTION ? last_known_asic_frequency - ASIC_REDUCTION : 400.0;
             
             nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, reduced_voltage);
