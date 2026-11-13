@@ -47,6 +47,7 @@ static const char * TAG = "autotune";
 
 #define STEP_MHZ 25.0f
 #define STEP_MV 10
+#define FINE_MV 5                 // tune11: one smaller voltage step at the best clock
 #define FREQ_HARD_MAX 1200.0f
 #define FREQ_HARD_MIN 400.0f
 #define SETTLE_S 20
@@ -564,6 +565,55 @@ static void run(uint16_t mode)
             mv += STEP_MV;
         }
         if (!found) break;
+    }
+
+    // 3b. Solo45 tune11 fine refine. The sweep moves in 25 MHz steps, but the PLL can
+    // land within a few MHz of any clock, so a chip's real sweet spot is often between
+    // two sweep points. Around the best point so far, try 5 mV less at its clock, then
+    // +/-6 and +/-12 MHz at its voltage (one extra 5 mV step above if a faster clock
+    // shows errors). Clean points are recorded; step 4 picks among all of them.
+    {
+        int bi = -1;
+        xSemaphoreTake(S.lock, portMAX_DELAY);
+        for (int i = 0; i < S.n_points; i++) {
+            tune_point_t * q = &S.points[i];
+            if (bi < 0) { bi = i; continue; }
+            tune_point_t * b = &S.points[bi];
+            if (mode == 1 ? (q->ghs > b->ghs * 1.005f || (q->ghs >= b->ghs * 0.995f && q->watts < b->watts))
+                          : (q->jth < b->jth)) {
+                bi = i;
+            }
+        }
+        tune_point_t base = bi >= 0 ? S.points[bi] : (tune_point_t){0};
+        xSemaphoreGive(S.lock);
+        if (bi >= 0) {
+            uint16_t lower = base.mv - FINE_MV;
+            if (base.mv > FINE_MV && lower >= min_mv && lower >= S.domain_floor_mv) {
+                set_message(NULL, "Fine-tuning %u MHz at %u mV", base.mhz, lower);
+                r = trial(base.mhz, lower, MEASURE_S, max_w, max_err, &p, &why);
+                if (r == TRIAL_OK) record(&p);
+                if (r == TRIAL_ABORT) { apply(orig_freq, orig_mv); finish("stopped", why); return; }
+                if (r == TRIAL_STALL && !recover(base.mhz, base.mv)) { finish("failed", "chip stalled and was reset; saved settings kept"); return; }
+                if (r == TRIAL_DOMAIN) { note_domain_stop(base.mhz, lower); reset_or_restart(base.mhz, above_floor(base.mv)); }
+            }
+            static const int16_t fine_mhz[] = {-12, -6, 6, 12};
+            for (int k = 0; k < 4; k++) {
+                float fm = (float) base.mhz + fine_mhz[k];
+                if (fm < FREQ_HARD_MIN || fm > FREQ_HARD_MAX) continue;
+                uint16_t m = above_floor(base.mv);
+                for (int extra = 0; extra < (fine_mhz[k] > 0 ? 2 : 1); extra++) {
+                    if (m > max_mv) break;
+                    set_message(NULL, "Fine-tuning %.0f MHz at %u mV", fm, m);
+                    r = trial(fm, m, MEASURE_S, max_w, max_err, &p, &why);
+                    if (r == TRIAL_OK) { record(&p); break; }
+                    if (r == TRIAL_ABORT) { apply(orig_freq, orig_mv); finish("stopped", why); return; }
+                    if (r == TRIAL_STALL && !recover(base.mhz, base.mv)) { finish("failed", "chip stalled and was reset; saved settings kept"); return; }
+                    if (r == TRIAL_DOMAIN) { note_domain_stop(fm, m); reset_or_restart(base.mhz, above_floor(base.mv)); break; }
+                    if (r != TRIAL_UNSTABLE) break;   // heat or power limit: nothing to gain here
+                    m = above_floor(m + FINE_MV);
+                }
+            }
+        }
     }
 
     // 4 + 5. Pick the best point, add a step of voltage margin and check it for
