@@ -56,4 +56,7 @@ esp_err_t receive_work(uint8_t * buffer, int buffer_size, uint64_t *out_timestam
 void get_difficulty_mask(double difficulty, uint8_t *job_difficulty_mask);
 double calculate_bm_timeout_ms(float frequency_mhz, size_t asic_count, size_t small_cores, size_t cores, size_t version_size, float timeout_percent, double default_time_ms);
 
+// Solo45 tune12c: nonces dropped by a chip driver because their job was no longer valid
+extern volatile uint32_t g_solo45_dropped_nonces;
+
 #endif /* ASIC_COMMON_H_ */

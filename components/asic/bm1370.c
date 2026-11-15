@@ -1,4 +1,5 @@
 #include "bm1370.h"
+#include "asic_common.h"
 
 #include "crc.h"
 #include "global_state.h"
@@ -410,7 +411,10 @@ task_result * BM1370_process_work(GlobalState * GLOBAL_STATE)
     pthread_mutex_lock(&GLOBAL_STATE->valid_jobs_lock);
     if (GLOBAL_STATE->valid_jobs[job_id] == 0 || GLOBAL_STATE->ASIC_TASK_MODULE.active_jobs[job_id] == NULL) {
         pthread_mutex_unlock(&GLOBAL_STATE->valid_jobs_lock);
-        ESP_LOGW(TAG, "Invalid job nonce found, 0x%02X", job_id);
+        uint32_t dropped = ++g_solo45_dropped_nonces;   // Solo45 tune12c
+        if ((dropped & 63) == 1) {
+            ESP_LOGW(TAG, "Invalid job nonce found, 0x%02X (%lu dropped so far)", job_id, (unsigned long) dropped);
+        }
         return NULL;
     }
     uint32_t rolled_version = GLOBAL_STATE->ASIC_TASK_MODULE.active_jobs[job_id]->version | version_bits;

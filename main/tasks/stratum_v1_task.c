@@ -406,7 +406,11 @@ void stratum_v1_task(void *pvParameters)
                             }
                             if (stratum_api_v1_message.mining_notification->clean_jobs &&
                                 (GLOBAL_STATE->stratum_queue.count > 0)) {
-                                SYSTEM_clean_jobs_queue(GLOBAL_STATE);
+                                if (SYSTEM_last_notify_new_block()) {
+                                    SYSTEM_clean_jobs_queue(GLOBAL_STATE);
+                                } else {
+                                    SYSTEM_clear_job_queue_only(GLOBAL_STATE);   // tune12c
+                                }
                             }
                             if (GLOBAL_STATE->stratum_queue.count == QUEUE_SIZE) {
                                 mining_notify *next_notify_json_str = (mining_notify *) queue_dequeue(&GLOBAL_STATE->stratum_queue);

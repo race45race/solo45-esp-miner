@@ -12,6 +12,8 @@
 #define PREAMBLE 0xAA55
 
 static const char * TAG = "common";
+
+volatile uint32_t g_solo45_dropped_nonces = 0;   // Solo45 tune12c
 static char asic_chain_error[96];
 
 static void format_asic_indices(char *buffer, size_t buffer_size, int first_index, int end_index)

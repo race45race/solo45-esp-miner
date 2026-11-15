@@ -37,6 +37,7 @@
 #include "embedded_web_ui.h"
 #include "work_queue.h"
 #include "hashrate_monitor_task.h"
+#include "asic_common.h"
 
 #define NVS_COUNTER_UPDATE_INTERVAL_MS 60 * 60 * 1000  // Update NVS once per hour
 #define NOINIT_SENTINEL_VALUE 0x4C4F4732       // "LOG2" in hex
@@ -492,6 +493,8 @@ typedef struct {
     int32_t job_age_us;        // tune12b: time on the previous job at T0 (-1 = unknown)
     uint16_t nonces_between;   // tune12b: nonces of any job between T1 and T2
     uint8_t mode;              // tune12b: solo45FlushMode at T0
+    uint32_t dropped0;         // tune12c: dropped-nonce counter at T0
+    uint32_t dropped_between;  // tune12c: nonces dropped as old work between T0 and T2
 } flush_ev_t;
 
 static portMUX_TYPE s_flush_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -533,6 +536,7 @@ void SYSTEM_flush_note_notify(const char * job_id, int64_t t0_us)
     s_flush_cur.new_block = s_prev_hash_changed;
     s_flush_cur.job_age_us = s_last_send_us ? (int32_t) (t0_us - s_last_send_us) : -1;
     s_flush_cur.mode = (uint8_t) nvs_config_get_u16(NVS_CONFIG_SOLO45_FLUSH_MODE);
+    s_flush_cur.dropped0 = g_solo45_dropped_nonces;
     s_flush_total++;
     taskEXIT_CRITICAL(&s_flush_mux);
     if (had_old) {
@@ -562,16 +566,28 @@ void SYSTEM_flush_note_nonce(const char * job_id, int64_t ts_us)
     if (s_flush_cur.job[0] && s_flush_cur.t1 && flush_same_job(s_flush_cur.job, job_id)) {
         s_flush_cur.t2 = ts_us;
         if (s_flush_cur.nonces_between) s_flush_cur.nonces_between--;   // that count included this nonce
+        s_flush_cur.dropped_between = g_solo45_dropped_nonces - s_flush_cur.dropped0;
         flush_finish_locked(&done);
         finished = true;
     }
     taskEXIT_CRITICAL(&s_flush_mux);
     if (finished) {
-        ESP_LOGI(TAG, "Flush latency job %s%s: on ASIC %.3f ms, first nonce %.3f ms (prev job age %.1f ms, %u old nonces between, mode %u)",
+        ESP_LOGI(TAG, "Flush latency job %s%s: on ASIC %.3f ms, first nonce %.3f ms (prev job age %.1f ms, %u valid + %lu dropped nonces between, mode %u)",
                  done.job, done.new_block ? " (new block)" : "",
                  (done.t1 - done.t0) / 1000.0, (done.t2 - done.t0) / 1000.0,
-                 done.job_age_us / 1000.0, (unsigned) done.nonces_between, (unsigned) done.mode);
+                 done.job_age_us / 1000.0, (unsigned) done.nonces_between, (unsigned long) done.dropped_between, (unsigned) done.mode);
     }
+}
+
+bool SYSTEM_last_notify_new_block(void)
+{
+    return s_prev_hash_changed;
+}
+
+void SYSTEM_clear_job_queue_only(GlobalState * GLOBAL_STATE)
+{
+    ESP_LOGI(TAG, "Clean Jobs (same block): clearing queue, jobs on the chip stay valid");
+    queue_clear(&GLOBAL_STATE->stratum_queue);
 }
 
 void SYSTEM_flush_note_any_nonce(void)
@@ -604,6 +620,7 @@ void SYSTEM_flush_add_json(cJSON * root)
     cJSON_AddNumberToObject(o, "noNonce", no_nonce);
     cJSON_AddBoolToObject(o, "pending", cur.job[0] != 0);
     cJSON_AddNumberToObject(o, "mode", nvs_config_get_u16(NVS_CONFIG_SOLO45_FLUSH_MODE));
+    cJSON_AddNumberToObject(o, "droppedTotal", g_solo45_dropped_nonces);
 
     double sa = 0, sn = 0, mina = 0, maxa = 0, minn = 0, maxn = 0;
     int cnt = 0;
@@ -617,6 +634,8 @@ void SYSTEM_flush_add_json(cJSON * root)
         if (e->job_age_us >= 0) cJSON_AddNumberToObject(ev, "jobAgeMs", e->job_age_us / 1000.0);
         else cJSON_AddNullToObject(ev, "jobAgeMs");
         cJSON_AddNumberToObject(ev, "noncesBetween", e->nonces_between);
+        if (e->t2) cJSON_AddNumberToObject(ev, "droppedBetween", e->dropped_between);
+        else cJSON_AddNullToObject(ev, "droppedBetween");
         cJSON_AddNumberToObject(ev, "agoS", (double) ((now - e->t0) / 1000000));
         if (e->t1) cJSON_AddNumberToObject(ev, "toAsicMs", (e->t1 - e->t0) / 1000.0);
         else cJSON_AddNullToObject(ev, "toAsicMs");
