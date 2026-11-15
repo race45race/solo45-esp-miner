@@ -445,8 +445,11 @@ void SYSTEM_clean_jobs_queue(GlobalState * GLOBAL_STATE)
 // change), and that work is still valid. Called for every job before it is
 // queued, so the new block's job is sent (and marked valid) after this. Unlike
 // SYSTEM_clean_jobs_queue it leaves the queue and the hashrate measurements alone.
+static bool s_prev_hash_changed = false;   // tune12: did the last notify start a new block?
+
 void SYSTEM_note_prev_hash(GlobalState * GLOBAL_STATE, const void * prev_hash, size_t len)
 {
+    s_prev_hash_changed = false;
     static uint8_t last[64];
     static size_t last_len = 0;
 
@@ -462,6 +465,7 @@ void SYSTEM_note_prev_hash(GlobalState * GLOBAL_STATE, const void * prev_hash, s
     if (first) {
         return; // nothing sent for an earlier block yet
     }
+    s_prev_hash_changed = true;
 
     pthread_mutex_lock(&GLOBAL_STATE->valid_jobs_lock);
     for (int i = 0; i < MAX_ASIC_JOBS; i++) {
@@ -469,6 +473,153 @@ void SYSTEM_note_prev_hash(GlobalState * GLOBAL_STATE, const void * prev_hash, s
     }
     pthread_mutex_unlock(&GLOBAL_STATE->valid_jobs_lock);
     ESP_LOGI(TAG, "New block: jobs for the previous block invalidated");
+}
+
+
+// ---------------------------------------------------------------------------
+// Solo45 tune12: clean-job flush latency.
+// T0 = the clean_jobs notify line read from the pool socket (stratum task),
+// T1 = the first job built from it written to the ASIC (create_jobs task),
+// T2 = the first nonce for that job read back from the ASIC (result task).
+// All three use esp_timer (1 us). T0 is when our code gets the line from lwIP,
+// a fraction of a ms after the Wi-Fi packet arrived. Measurement only.
+#define FLUSH_HIST 20
+
+typedef struct {
+    char job[32];
+    int64_t t0, t1, t2;
+    bool new_block;
+} flush_ev_t;
+
+static portMUX_TYPE s_flush_mux = portMUX_INITIALIZER_UNLOCKED;
+static flush_ev_t s_flush_cur;                 // pending event; job[0] == 0 = none
+static flush_ev_t s_flush_hist[FLUSH_HIST];    // finished events, ring
+static int s_flush_n = 0, s_flush_head = 0;
+static uint32_t s_flush_total = 0, s_flush_no_nonce = 0;
+
+static bool flush_same_job(const char * a, const char * b)
+{
+    return strncmp(a, b, sizeof(((flush_ev_t *)0)->job) - 1) == 0;
+}
+
+// Caller holds s_flush_mux.
+static void flush_finish_locked(flush_ev_t * out)
+{
+    *out = s_flush_cur;
+    s_flush_hist[s_flush_head] = s_flush_cur;
+    s_flush_head = (s_flush_head + 1) % FLUSH_HIST;
+    if (s_flush_n < FLUSH_HIST) s_flush_n++;
+    if (s_flush_cur.t2 == 0) s_flush_no_nonce++;
+    s_flush_cur.job[0] = 0;
+}
+
+void SYSTEM_flush_note_notify(const char * job_id, int64_t t0_us)
+{
+    if (job_id == NULL || job_id[0] == 0) return;
+    flush_ev_t old;
+    bool had_old = false;
+    taskENTER_CRITICAL(&s_flush_mux);
+    if (s_flush_cur.job[0]) {
+        flush_finish_locked(&old);   // superseded before its first nonce
+        had_old = true;
+    }
+    memset(&s_flush_cur, 0, sizeof(s_flush_cur));
+    strncpy(s_flush_cur.job, job_id, sizeof(s_flush_cur.job) - 1);
+    s_flush_cur.t0 = t0_us;
+    s_flush_cur.new_block = s_prev_hash_changed;
+    s_flush_total++;
+    taskEXIT_CRITICAL(&s_flush_mux);
+    if (had_old) {
+        ESP_LOGW(TAG, "Flush job %s: replaced by the next clean job before its first nonce (on ASIC: %s)",
+                 old.job, old.t1 ? "yes" : "no");
+    }
+}
+
+void SYSTEM_flush_note_sent(const char * job_id)
+{
+    if (job_id == NULL) return;
+    int64_t now = esp_timer_get_time();
+    taskENTER_CRITICAL(&s_flush_mux);
+    if (s_flush_cur.job[0] && s_flush_cur.t1 == 0 && flush_same_job(s_flush_cur.job, job_id)) {
+        s_flush_cur.t1 = now;
+    }
+    taskEXIT_CRITICAL(&s_flush_mux);
+}
+
+void SYSTEM_flush_note_nonce(const char * job_id, int64_t ts_us)
+{
+    if (job_id == NULL) return;
+    flush_ev_t done;
+    bool finished = false;
+    taskENTER_CRITICAL(&s_flush_mux);
+    if (s_flush_cur.job[0] && s_flush_cur.t1 && flush_same_job(s_flush_cur.job, job_id)) {
+        s_flush_cur.t2 = ts_us;
+        flush_finish_locked(&done);
+        finished = true;
+    }
+    taskEXIT_CRITICAL(&s_flush_mux);
+    if (finished) {
+        ESP_LOGI(TAG, "Flush latency job %s%s: on ASIC %.3f ms, first nonce %.3f ms",
+                 done.job, done.new_block ? " (new block)" : "",
+                 (done.t1 - done.t0) / 1000.0, (done.t2 - done.t0) / 1000.0);
+    }
+}
+
+void SYSTEM_flush_add_json(cJSON * root)
+{
+    static flush_ev_t h[FLUSH_HIST];   // http handlers run one at a time
+    flush_ev_t cur;
+    int n, head;
+    uint32_t total, no_nonce;
+    taskENTER_CRITICAL(&s_flush_mux);
+    memcpy(h, s_flush_hist, sizeof(h));
+    cur = s_flush_cur;
+    n = s_flush_n;
+    head = s_flush_head;
+    total = s_flush_total;
+    no_nonce = s_flush_no_nonce;
+    taskEXIT_CRITICAL(&s_flush_mux);
+
+    int64_t now = esp_timer_get_time();
+    cJSON * o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "total", total);
+    cJSON_AddNumberToObject(o, "noNonce", no_nonce);
+    cJSON_AddBoolToObject(o, "pending", cur.job[0] != 0);
+
+    double sa = 0, sn = 0, mina = 0, maxa = 0, minn = 0, maxn = 0;
+    int cnt = 0;
+    cJSON * arr = cJSON_CreateArray();
+    for (int k = 0; k < n; k++) {
+        flush_ev_t * e = &h[(head - 1 - k + FLUSH_HIST) % FLUSH_HIST];   // newest first
+        cJSON * ev = cJSON_CreateObject();
+        cJSON_AddStringToObject(ev, "job", e->job);
+        cJSON_AddBoolToObject(ev, "newBlock", e->new_block);
+        cJSON_AddNumberToObject(ev, "agoS", (double) ((now - e->t0) / 1000000));
+        if (e->t1) cJSON_AddNumberToObject(ev, "toAsicMs", (e->t1 - e->t0) / 1000.0);
+        else cJSON_AddNullToObject(ev, "toAsicMs");
+        if (e->t2) cJSON_AddNumberToObject(ev, "firstNonceMs", (e->t2 - e->t0) / 1000.0);
+        else cJSON_AddNullToObject(ev, "firstNonceMs");
+        cJSON_AddItemToArray(arr, ev);
+        if (e->t1 && e->t2) {
+            double a = (e->t1 - e->t0) / 1000.0, b = (e->t2 - e->t0) / 1000.0;
+            if (cnt == 0 || a < mina) mina = a;
+            if (cnt == 0 || a > maxa) maxa = a;
+            if (cnt == 0 || b < minn) minn = b;
+            if (cnt == 0 || b > maxn) maxn = b;
+            sa += a; sn += b; cnt++;
+        }
+    }
+    cJSON_AddNumberToObject(o, "measured", cnt);
+    if (cnt) {
+        cJSON_AddNumberToObject(o, "toAsicAvgMs", sa / cnt);
+        cJSON_AddNumberToObject(o, "toAsicMinMs", mina);
+        cJSON_AddNumberToObject(o, "toAsicMaxMs", maxa);
+        cJSON_AddNumberToObject(o, "firstNonceAvgMs", sn / cnt);
+        cJSON_AddNumberToObject(o, "firstNonceMinMs", minn);
+        cJSON_AddNumberToObject(o, "firstNonceMaxMs", maxn);
+    }
+    cJSON_AddItemToObject(o, "events", arr);
+    cJSON_AddItemToObject(root, "solo45Flush", o);
 }
 
 void SYSTEM_notify_accepted_share(GlobalState * GLOBAL_STATE)

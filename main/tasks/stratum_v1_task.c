@@ -401,6 +401,9 @@ void stratum_v1_task(void *pvParameters)
                                 const char *ph = stratum_api_v1_message.mining_notification->prev_block_hash;
                                 if (ph) SYSTEM_note_prev_hash(GLOBAL_STATE, ph, strlen(ph));
                             }
+                            if (stratum_api_v1_message.mining_notification->clean_jobs) {
+                                SYSTEM_flush_note_notify(stratum_api_v1_message.mining_notification->job_id, receive_time_us);
+                            }
                             if (stratum_api_v1_message.mining_notification->clean_jobs &&
                                 (GLOBAL_STATE->stratum_queue.count > 0)) {
                                 SYSTEM_clean_jobs_queue(GLOBAL_STATE);

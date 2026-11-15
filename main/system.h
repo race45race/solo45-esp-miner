@@ -44,4 +44,12 @@ stratum_protocol_t stratum_protocol_from_string(const char *s);
 sv2_channel_type_t sv2_channel_type_from_string(const char *s);
 void SYSTEM_load_pool_from_nvs(GlobalState * GLOBAL_STATE, int i);
 
+// Solo45 tune12: clean-job flush latency (notify received -> job on the ASIC -> first nonce)
+#include <stdint.h>
+struct cJSON;
+void SYSTEM_flush_note_notify(const char * job_id, int64_t t0_us);
+void SYSTEM_flush_note_sent(const char * job_id);
+void SYSTEM_flush_note_nonce(const char * job_id, int64_t ts_us);
+void SYSTEM_flush_add_json(struct cJSON * root);
+
 #endif /* SYSTEM_H_ */

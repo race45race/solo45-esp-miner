@@ -65,6 +65,7 @@ void ASIC_result_task(void *pvParameters)
         active_job_snapshot.extranonce2 = active_job_snapshot.extranonce2 ? strdup(active_job_snapshot.extranonce2) : NULL;
         pthread_mutex_unlock(&GLOBAL_STATE->valid_jobs_lock);
         bm_job *active_job = &active_job_snapshot;
+        SYSTEM_flush_note_nonce(active_job->jobid, (int64_t) asic_result->timestamp_us);   // tune12: T2
         // check the nonce difficulty
         double nonce_diff = test_nonce_value(active_job, asic_result->nonce, asic_result->rolled_version);
 

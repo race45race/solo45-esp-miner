@@ -229,6 +229,7 @@ static void generate_work(GlobalState *GLOBAL_STATE, mining_notify *notification
     }
 
     ASIC_send_work(GLOBAL_STATE, next_job);
+    SYSTEM_flush_note_sent(notification->job_id);   // tune12: T1
 }
 
 // Construct bm_job directly from SV2 fields (no coinbase/merkle computation needed).
