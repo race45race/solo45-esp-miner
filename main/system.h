@@ -50,6 +50,7 @@ struct cJSON;
 void SYSTEM_flush_note_notify(const char * job_id, int64_t t0_us);
 void SYSTEM_flush_note_sent(const char * job_id);
 void SYSTEM_flush_note_nonce(const char * job_id, int64_t ts_us);
+void SYSTEM_flush_note_any_nonce(void);   // tune12b: every nonce read from the chip
 void SYSTEM_flush_add_json(struct cJSON * root);
 
 #endif /* SYSTEM_H_ */

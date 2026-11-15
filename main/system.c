@@ -489,6 +489,9 @@ typedef struct {
     char job[32];
     int64_t t0, t1, t2;
     bool new_block;
+    int32_t job_age_us;        // tune12b: time on the previous job at T0 (-1 = unknown)
+    uint16_t nonces_between;   // tune12b: nonces of any job between T1 and T2
+    uint8_t mode;              // tune12b: solo45FlushMode at T0
 } flush_ev_t;
 
 static portMUX_TYPE s_flush_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -496,6 +499,7 @@ static flush_ev_t s_flush_cur;                 // pending event; job[0] == 0 = n
 static flush_ev_t s_flush_hist[FLUSH_HIST];    // finished events, ring
 static int s_flush_n = 0, s_flush_head = 0;
 static uint32_t s_flush_total = 0, s_flush_no_nonce = 0;
+static int64_t s_last_send_us = 0;   // tune12b: last job written to the chip
 
 static bool flush_same_job(const char * a, const char * b)
 {
@@ -527,6 +531,8 @@ void SYSTEM_flush_note_notify(const char * job_id, int64_t t0_us)
     strncpy(s_flush_cur.job, job_id, sizeof(s_flush_cur.job) - 1);
     s_flush_cur.t0 = t0_us;
     s_flush_cur.new_block = s_prev_hash_changed;
+    s_flush_cur.job_age_us = s_last_send_us ? (int32_t) (t0_us - s_last_send_us) : -1;
+    s_flush_cur.mode = (uint8_t) nvs_config_get_u16(NVS_CONFIG_SOLO45_FLUSH_MODE);
     s_flush_total++;
     taskEXIT_CRITICAL(&s_flush_mux);
     if (had_old) {
@@ -543,6 +549,7 @@ void SYSTEM_flush_note_sent(const char * job_id)
     if (s_flush_cur.job[0] && s_flush_cur.t1 == 0 && flush_same_job(s_flush_cur.job, job_id)) {
         s_flush_cur.t1 = now;
     }
+    s_last_send_us = now;
     taskEXIT_CRITICAL(&s_flush_mux);
 }
 
@@ -554,15 +561,26 @@ void SYSTEM_flush_note_nonce(const char * job_id, int64_t ts_us)
     taskENTER_CRITICAL(&s_flush_mux);
     if (s_flush_cur.job[0] && s_flush_cur.t1 && flush_same_job(s_flush_cur.job, job_id)) {
         s_flush_cur.t2 = ts_us;
+        if (s_flush_cur.nonces_between) s_flush_cur.nonces_between--;   // that count included this nonce
         flush_finish_locked(&done);
         finished = true;
     }
     taskEXIT_CRITICAL(&s_flush_mux);
     if (finished) {
-        ESP_LOGI(TAG, "Flush latency job %s%s: on ASIC %.3f ms, first nonce %.3f ms",
+        ESP_LOGI(TAG, "Flush latency job %s%s: on ASIC %.3f ms, first nonce %.3f ms (prev job age %.1f ms, %u old nonces between, mode %u)",
                  done.job, done.new_block ? " (new block)" : "",
-                 (done.t1 - done.t0) / 1000.0, (done.t2 - done.t0) / 1000.0);
+                 (done.t1 - done.t0) / 1000.0, (done.t2 - done.t0) / 1000.0,
+                 done.job_age_us / 1000.0, (unsigned) done.nonces_between, (unsigned) done.mode);
     }
+}
+
+void SYSTEM_flush_note_any_nonce(void)
+{
+    taskENTER_CRITICAL(&s_flush_mux);
+    if (s_flush_cur.job[0] && s_flush_cur.t1 && !s_flush_cur.t2 && s_flush_cur.nonces_between < 65535) {
+        s_flush_cur.nonces_between++;
+    }
+    taskEXIT_CRITICAL(&s_flush_mux);
 }
 
 void SYSTEM_flush_add_json(cJSON * root)
@@ -585,6 +603,7 @@ void SYSTEM_flush_add_json(cJSON * root)
     cJSON_AddNumberToObject(o, "total", total);
     cJSON_AddNumberToObject(o, "noNonce", no_nonce);
     cJSON_AddBoolToObject(o, "pending", cur.job[0] != 0);
+    cJSON_AddNumberToObject(o, "mode", nvs_config_get_u16(NVS_CONFIG_SOLO45_FLUSH_MODE));
 
     double sa = 0, sn = 0, mina = 0, maxa = 0, minn = 0, maxn = 0;
     int cnt = 0;
@@ -594,6 +613,10 @@ void SYSTEM_flush_add_json(cJSON * root)
         cJSON * ev = cJSON_CreateObject();
         cJSON_AddStringToObject(ev, "job", e->job);
         cJSON_AddBoolToObject(ev, "newBlock", e->new_block);
+        cJSON_AddNumberToObject(ev, "mode", e->mode);
+        if (e->job_age_us >= 0) cJSON_AddNumberToObject(ev, "jobAgeMs", e->job_age_us / 1000.0);
+        else cJSON_AddNullToObject(ev, "jobAgeMs");
+        cJSON_AddNumberToObject(ev, "noncesBetween", e->nonces_between);
         cJSON_AddNumberToObject(ev, "agoS", (double) ((now - e->t0) / 1000000));
         if (e->t1) cJSON_AddNumberToObject(ev, "toAsicMs", (e->t1 - e->t0) / 1000.0);
         else cJSON_AddNullToObject(ev, "toAsicMs");

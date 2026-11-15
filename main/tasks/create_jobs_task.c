@@ -16,6 +16,7 @@
 #include "stratum_api.h"
 #include "stratum_v2_task.h"
 #include "utils.h"
+#include "nvs_config.h"
 
 static const char *TAG = "create_jobs_task";
 
@@ -58,6 +59,7 @@ void create_jobs_task(void *pvParameters)
     ESP_LOGI(TAG, "ASIC Ready!");
 
     while (1) {
+        bool burst = false;   // tune12b: this pass sends the first job of a clean notify
         if (GLOBAL_STATE->reset_extranonce2) {
             ESP_LOGI(TAG, "Resetting extranonce2 to 0 due to set_extranonce request");
             extranonce_2 = 0;
@@ -146,6 +148,7 @@ void create_jobs_task(void *pvParameters)
             if (!clean) {
                 continue;
             }
+            burst = true;
         } else {
             if (current_work == NULL) {
                 vTaskDelay(100 / portTICK_PERIOD_MS);
@@ -184,6 +187,13 @@ void create_jobs_task(void *pvParameters)
         } else {
             generate_work(GLOBAL_STATE, (mining_notify *)current_work, extranonce_2, difficulty);
             extranonce_2++;
+            if (burst) {
+                uint16_t extra = nvs_config_get_u16(NVS_CONFIG_SOLO45_FLUSH_MODE);
+                for (uint16_t k = 0; k < extra && k < 3; k++) {
+                    generate_work(GLOBAL_STATE, (mining_notify *)current_work, extranonce_2, difficulty);
+                    extranonce_2++;
+                }
+            }
         }
         timeout_ms = ASIC_get_asic_job_frequency_ms(GLOBAL_STATE);
     }

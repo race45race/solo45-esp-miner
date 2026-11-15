@@ -43,6 +43,7 @@ void ASIC_result_task(void *pvParameters)
             continue;
         }
 
+        SYSTEM_flush_note_any_nonce();   // tune12b
         uint8_t job_id = asic_result->job_id;
 
         // Snapshot the job while holding the lock. The shared slot

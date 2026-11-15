@@ -90,6 +90,7 @@ typedef enum {
     NVS_CONFIG_SOLO45_TUNE_MAX_MV,
     NVS_CONFIG_SOLO45_TUNE_MAX_W,
     NVS_CONFIG_SOLO45_TUNE_MAX_ERR,
+    NVS_CONFIG_SOLO45_FLUSH_MODE,   // tune12b: extra job copies on a clean job (0 = off)
     NVS_CONFIG_COUNT
 } NvsConfigKey;
 
