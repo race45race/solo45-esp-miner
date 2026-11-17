@@ -28,6 +28,7 @@
 #include <string.h>
 #include <math.h>
 #include "esp_log.h"
+#include "asic_common.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -743,16 +744,50 @@ static bool watch_busy(void)
            sys->hardware_fault || sys->is_firmware_update || G->POWER_MANAGEMENT_MODULE.tune_active;
 }
 
+// tune13: a chip can also go completely silent: it keeps getting work but returns
+// nothing at all, no nonce (valid or for an old job) and no register readings.
+// Its domains then have no reading, which weakest_domain() skips, so the domain
+// check never fires (Bitaxe9, 2026-11-17: 1 h 40 min at 0 H/s until a restart).
+// The ticket difficulty is 256, so a healthy chip returns a nonce about every
+// second: 120 s of work going out with no nonce back means the chip is silent.
+static uint32_t chip_talk_count(void)
+{
+    return g_solo45_chip_nonces + g_solo45_dropped_nonces;
+}
+
+static struct { uint32_t talk, jobs; int quiet_s; } SIL;
+
+static void silent_reset(void)
+{
+    SIL.talk = chip_talk_count();
+    SIL.jobs = g_solo45_jobs_sent;
+    SIL.quiet_s = 0;
+}
+
+// Called every 2 s while the watch runs: seconds of work sent with no nonce back.
+// A tick with no job going out (no pool work) doesn't count either way.
+static int silent_tick(void)
+{
+    uint32_t talk = chip_talk_count(), jobs = g_solo45_jobs_sent;
+    if (talk != SIL.talk) SIL.quiet_s = 0;
+    else if (jobs != SIL.jobs) SIL.quiet_s += 2;
+    SIL.talk = talk;
+    SIL.jobs = jobs;
+    return SIL.quiet_s;
+}
+
 static void domain_watch(int * dead_s)
 {
     int64_t up = G->SYSTEM_MODULE.uptime_seconds;
-    if (up < WATCH_STARTUP_S || watch_busy()) { *dead_s = 0; return; }
+    if (up < WATCH_STARTUP_S || watch_busy()) { *dead_s = 0; silent_reset(); return; }
     float mhz = G->POWER_MANAGEMENT_MODULE.actual_frequency;
-    if (mhz <= 0) { *dead_s = 0; return; }
+    if (mhz <= 0) { *dead_s = 0; silent_reset(); return; }
     float w = weakest_domain(mhz);
     *dead_s = (w >= 0 && w < DOMAIN_DEAD_RATIO) ? *dead_s + 2 : 0;
-    if (*dead_s < WATCH_DEAD_S) return;
+    bool silent = silent_tick() >= WATCH_DEAD_S;
+    if (*dead_s < WATCH_DEAD_S && !silent) return;
     *dead_s = 0;
+    silent_reset();
 
     if (up - W.window_start_s > WATCH_WINDOW_S) { W.window_start_s = up; W.window_count = 0; }
     if (W.window_count >= WATCH_MAX_REINITS) {
@@ -762,16 +797,22 @@ static void domain_watch(int * dead_s)
     W.window_count++;
     W.reinits++;
     WT.reinits++;
-    watch_note("a domain was at %.0f%% for %d s at %.0f MHz; re-initialising the chip", w * 100, WATCH_DEAD_S, mhz);
+    if (silent) {
+        watch_note("the chip returned no nonce for %d s while getting work at %.0f MHz; re-initialising the chip", WATCH_DEAD_S, mhz);
+    } else {
+        watch_note("a domain was at %.0f%% for %d s at %.0f MHz; re-initialising the chip", w * 100, WATCH_DEAD_S, mhz);
+    }
     G->SYSTEM_MODULE.mining_paused = true;
     vTaskDelay(5000 / portTICK_PERIOD_MS);
     G->SYSTEM_MODULE.mining_paused = false;
+    uint32_t talk0 = chip_talk_count();
     vTaskDelay(20000 / portTICK_PERIOD_MS);
     int alive = 0;
     for (int s = 0; s < 90 && alive < 10; s++) {
         vTaskDelay(1000 / portTICK_PERIOD_MS);
         float x = weakest_domain(G->POWER_MANAGEMENT_MODULE.actual_frequency);
-        alive = (x < 0 || x >= DOMAIN_ALIVE_RATIO) ? alive + 1 : 0;
+        bool talking = chip_talk_count() != talk0;   // tune13: a silent chip must send nonces again
+        alive = ((x < 0 || x >= DOMAIN_ALIVE_RATIO) && talking) ? alive + 1 : 0;
     }
     if (alive >= 10) {
         W.fixed++;

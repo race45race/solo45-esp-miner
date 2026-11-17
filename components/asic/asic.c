@@ -9,6 +9,7 @@
 #include "bm1373.h"
 
 #include "asic.h"
+#include "asic_common.h"
 #include "global_state.h"
 #include "mining.h"
 #include "device_config.h"
@@ -73,6 +74,7 @@ int ASIC_set_max_baud(GlobalState * GLOBAL_STATE)
 
 void ASIC_send_work(GlobalState * GLOBAL_STATE, bm_job * next_job)
 {
+    g_solo45_jobs_sent++;   // Solo45 tune13: the watchdog's "work is going out" signal
     switch (GLOBAL_STATE->DEVICE_CONFIG.family.asic.id) {
         case BM1397:
             BM1397_send_work(GLOBAL_STATE, next_job);

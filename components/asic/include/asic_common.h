@@ -58,5 +58,8 @@ double calculate_bm_timeout_ms(float frequency_mhz, size_t asic_count, size_t sm
 
 // Solo45 tune12c: nonces dropped by a chip driver because their job was no longer valid
 extern volatile uint32_t g_solo45_dropped_nonces;
+// Solo45 tune13: every nonce read back from the chip(s), and every job written to them
+extern volatile uint32_t g_solo45_chip_nonces;
+extern volatile uint32_t g_solo45_jobs_sent;
 
 #endif /* ASIC_COMMON_H_ */
