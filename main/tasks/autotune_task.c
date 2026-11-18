@@ -54,6 +54,8 @@ static const char * TAG = "autotune";
 #define SETTLE_S 20
 #define MEASURE_S 100
 #define VALIDATE_S 600
+#define VALIDATE_TAIL_S 180      // tune14: the check's last 3 min must also stay under the error limit
+#define DEFAULT_MAX_ERR 0.65f    // tune14: was 1.0%
 #define MAX_CHECKS 4              // at most 4 ten-minute checks (40 min) before giving up
 #define MIN_HASH_RATIO 0.88f      // average hashrate vs expected for a clean trial
 #define STALL_RATIO 0.20f         // below this for STALL_S seconds = chip stalled
@@ -354,6 +356,8 @@ static trial_result_t trial(float mhz, uint16_t mv, int measure_s, float max_w, 
     float target = (float) nvs_config_get_u16(NVS_CONFIG_TEMP_TARGET);
     double sum_h = 0, sum_e = 0, sum_w = 0, sum_c = 0, sum_v = 0, sum_f = 0;
     int n = 0, stall = 0, dead = 0;
+    double tail_e = 0;
+    int tail_n = 0;
 
     for (int s = 0; s < SETTLE_S + measure_s; s++) {
         vTaskDelay(1000 / portTICK_PERIOD_MS);
@@ -377,6 +381,10 @@ static trial_result_t trial(float mhz, uint16_t mv, int measure_s, float max_w, 
         if (s < SETTLE_S) continue;
         sum_h += h;
         sum_e += G->SYSTEM_MODULE.error_percentage;
+        if (measure_s >= VALIDATE_S && s >= SETTLE_S + measure_s - VALIDATE_TAIL_S) {
+            tail_e += G->SYSTEM_MODULE.error_percentage;
+            tail_n++;
+        }
         sum_w += pm->power;
         sum_c += c;
         sum_v += pm->vr_temp;
@@ -388,6 +396,11 @@ static trial_result_t trial(float mhz, uint16_t mv, int measure_s, float max_w, 
     out->mv = mv;
     out->ghs = sum_h / n;
     out->err = sum_e / n;
+    if (tail_n > 0 && tail_e / tail_n > out->err) {
+        ESP_LOGI(TAG, "%.0f MHz %u mV: errors %.2f%% over the check, %.2f%% in its last %d s; using the higher",
+                 mhz, mv, out->err, tail_e / tail_n, VALIDATE_TAIL_S);
+        out->err = tail_e / tail_n;
+    }
     out->watts = sum_w / n;
     out->chip = sum_c / n;
     out->vr = sum_v / n;
@@ -466,7 +479,8 @@ static void run(uint16_t mode)
     uint16_t min_mv = asic->voltage_options[0];
     uint16_t max_mv = nvs_config_get_u16(NVS_CONFIG_SOLO45_TUNE_MAX_MV);
     float max_w = nvs_config_get_u16(NVS_CONFIG_SOLO45_TUNE_MAX_W);
-    float max_err = nvs_config_get_u16(NVS_CONFIG_SOLO45_TUNE_MAX_ERR) / 10.0f;
+    float max_err = nvs_config_get_u16(NVS_CONFIG_SOLO45_TUNE_MAX_ERR100) / 100.0f;
+    if (max_err <= 0) max_err = nvs_config_get_u16(NVS_CONFIG_SOLO45_TUNE_MAX_ERR) / 10.0f;
     const char * why = "";
 
     if (max_mv == 0) {
@@ -475,7 +489,7 @@ static void run(uint16_t mode)
         max_mv = top + 50;
     }
     if (max_w <= 0) max_w = G->DEVICE_CONFIG.family.max_power * 0.9f;
-    if (max_err <= 0) max_err = 1.0f;
+    if (max_err <= 0) max_err = DEFAULT_MAX_ERR;
 
     orig_freq = nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY);
     orig_mv = nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE);
@@ -495,7 +509,7 @@ static void run(uint16_t mode)
     if (!nvs_config_get_bool(NVS_CONFIG_AUTO_FAN_SPEED)) { finish("failed", "turn the auto fan on first"); return; }
     if (orig_mv > max_mv) max_mv = orig_mv;
 
-    set_message("running", "%s tune from %.0f MHz / %u mV, limits %u mV, %.0f W, %.1f%% errors",
+    set_message("running", "%s tune from %.0f MHz / %u mV, limits %u mV, %.0f W, %.2f%% errors",
                 mode == 1 ? "Power" : "Efficiency", orig_freq, orig_mv, max_mv, max_w, max_err);
 
     // A domain that stopped before the tune (it stays stopped until a re-init)
