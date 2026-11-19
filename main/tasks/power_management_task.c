@@ -11,6 +11,10 @@
 #include "asic_init.h"
 #include "asic_reset.h"
 #include "driver/uart.h"
+#include <string.h>
+#include "esp_timer.h"
+#include "nvs.h"
+#include "cJSON.h"
 
 #define POLL_RATE 100
 #define MAX_TEMP 90.0
@@ -51,6 +55,101 @@
 #define THROTTLE_COOL_DECAY 3                    // a not-quite-cool reading takes 3 off the cool count
 
 static const char * TAG = "power_management";
+
+// tune15: well clear of the cool line, step back up in ~1 min instead of 5.
+#define THROTTLE_FAN_FAST 60.0f
+#define THROTTLE_FAST_GAIN 5
+
+// tune15 power-sag guard (5 V boards). A weak brick or lead makes the input sag
+// as the miner pulls more, until it browns out and restarts. Under solo45SagMv
+// for 10 s: run 25 MHz slower (up to 100 MHz); back up after 5 min 40 mV over it.
+#define SAG_STEP_MAX 4
+#define SAG_DOWN_POLLS (10000 / POLL_RATE)
+#define SAG_UP_POLLS (300000 / POLL_RATE)
+#define SAG_HYST_MV 40.0f
+#define SAG_BOARD_MIN_MV 4000.0f
+#define SAG_BOARD_MAX_MV 6000.0f
+
+// tune15 power log: every 5 min (and at most once a minute while the input is
+// near the sag line) the last window goes to flash, so after a restart the
+// previous boot's last minutes can be read back.
+#define PWR_NS "s45pwr"
+#define PWR_VER 1
+#define PWR_SAVE_S 300
+#define PWR_DIP_SAVE_S 60
+#define PWR_DIP_MV 30.0f
+
+typedef struct {
+    uint8_t ver;
+    uint32_t uptime_s;
+    uint16_t in_min_mv, in_last_mv;
+    float w_max, chip_max, vr_max;
+    uint16_t mhz, sag_mhz, throttle_mhz, set_mv;
+} pwr_log_t;
+
+static pwr_log_t PREV;
+static bool prev_ok;
+static uint32_t pwr_saves;
+static float in_avg, boot_in_min = 99999.0f, boot_w_max;
+static uint32_t boot_in_min_at;
+static uint16_t sag_mv_now;
+
+static uint32_t now_s(void) { return (uint32_t) (esp_timer_get_time() / 1000000); }
+
+// Called from the power management task only (its stack is in internal RAM).
+static void pwr_save(const pwr_log_t * r)
+{
+    nvs_handle_t h;
+    if (nvs_open(PWR_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    esp_err_t e = nvs_set_blob(h, "last", r, sizeof(*r));
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+    if (e == ESP_OK) pwr_saves++;
+}
+
+static void pwr_load(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(PWR_NS, NVS_READONLY, &h) != ESP_OK) return;
+    size_t got = sizeof(PREV);
+    prev_ok = nvs_get_blob(h, "last", &PREV, &got) == ESP_OK && got == sizeof(PREV) && PREV.ver == PWR_VER;
+    nvs_close(h);
+    if (prev_ok) {
+        ESP_LOGI(TAG, "Before this boot: up %lu s, lowest input %u mV, max %.1f W, chip %.1f C, %u MHz (sag -%u, heat -%u)",
+                 (unsigned long) PREV.uptime_s, PREV.in_min_mv, PREV.w_max, PREV.chip_max, PREV.mhz, PREV.sag_mhz, PREV.throttle_mhz);
+    }
+}
+
+void POWER_MANAGEMENT_add_json(void * root_v, GlobalState * GLOBAL_STATE)
+{
+    cJSON * root = (cJSON *) root_v;
+    PowerManagementModule * pm = &GLOBAL_STATE->POWER_MANAGEMENT_MODULE;
+    cJSON * o = cJSON_AddObjectToObject(root, "solo45Power");
+    if (!o) return;
+    cJSON_AddNumberToObject(o, "sagMv", sag_mv_now);
+    cJSON_AddNumberToObject(o, "sagMhz", pm->sag_mhz);
+    cJSON_AddNumberToObject(o, "inAvgMv", (int) in_avg);
+    bool have_min = boot_in_min < 99999.0f;
+    cJSON_AddNumberToObject(o, "inMinMv", have_min ? (int) boot_in_min : 0);
+    cJSON_AddNumberToObject(o, "inMinAgoS", have_min ? (double) (now_s() - boot_in_min_at) : -1);
+    cJSON_AddNumberToObject(o, "wMax", (int) (boot_w_max * 10 + 0.5f) / 10.0);
+    cJSON_AddNumberToObject(o, "saves", pwr_saves);
+    if (prev_ok) {
+        cJSON * p = cJSON_AddObjectToObject(o, "prev");
+        if (p) {
+            cJSON_AddNumberToObject(p, "uptimeS", PREV.uptime_s);
+            cJSON_AddNumberToObject(p, "inMinMv", PREV.in_min_mv);
+            cJSON_AddNumberToObject(p, "inLastMv", PREV.in_last_mv);
+            cJSON_AddNumberToObject(p, "wMax", (int) (PREV.w_max * 10 + 0.5f) / 10.0);
+            cJSON_AddNumberToObject(p, "chipMax", (int) (PREV.chip_max * 10 + 0.5f) / 10.0);
+            cJSON_AddNumberToObject(p, "vrMax", (int) (PREV.vr_max * 10 + 0.5f) / 10.0);
+            cJSON_AddNumberToObject(p, "mhz", PREV.mhz);
+            cJSON_AddNumberToObject(p, "setMv", PREV.set_mv);
+            cJSON_AddNumberToObject(p, "sagMhz", PREV.sag_mhz);
+            cJSON_AddNumberToObject(p, "throttleMhz", PREV.throttle_mhz);
+        }
+    }
+}
 
 static void mining_stop(GlobalState * GLOBAL_STATE)
 {
@@ -157,6 +256,15 @@ void POWER_MANAGEMENT_task(void * pvParameters)
     float throttle_set_frequency = 0.0f; // the NVS frequency the steps were counted from
     power_management->throttle_mhz = 0.0f;
 
+    uint8_t sag_steps = 0;
+    uint16_t sag_low_polls = 0;
+    uint16_t sag_ok_polls = 0;
+    power_management->sag_mhz = 0.0f;
+    pwr_load();
+    pwr_log_t win = {0};
+    float win_in_min = 99999.0f;
+    uint32_t last_save = now_s();
+
     while (1) {
         if (GLOBAL_STATE->SELF_TEST_MODULE.is_finished) {
             ESP_LOGI(TAG, "Stopped");
@@ -172,6 +280,42 @@ void POWER_MANAGEMENT_task(void * pvParameters)
         power_management->chip_temp2_avg = Thermal_get_chip_temp2(GLOBAL_STATE);
 
         power_management->vr_temp = Power_get_vreg_temp(GLOBAL_STATE);
+
+        // ---- Solo45 tune15 power log ----
+        {
+            float in = power_management->voltage;
+            if (in > 1000.0f) {
+                in_avg = in_avg > 0 ? in_avg + 0.05f * (in - in_avg) : in;
+                if (in < win_in_min) win_in_min = in;
+                if (in < boot_in_min) {
+                    boot_in_min = in;
+                    boot_in_min_at = now_s();
+                }
+            }
+            if (power_management->power > win.w_max) win.w_max = power_management->power;
+            if (power_management->power > boot_w_max) boot_w_max = power_management->power;
+            float cm = power_management->chip_temp_avg > power_management->chip_temp2_avg
+                           ? power_management->chip_temp_avg : power_management->chip_temp2_avg;
+            if (cm > win.chip_max) win.chip_max = cm;
+            if (power_management->vr_temp > win.vr_max) win.vr_max = power_management->vr_temp;
+            uint32_t t = now_s();
+            bool dip = sag_mv_now > 0 && win_in_min < sag_mv_now + PWR_DIP_MV && t - last_save >= PWR_DIP_SAVE_S;
+            if (t - last_save >= PWR_SAVE_S || dip) {
+                win.ver = PWR_VER;
+                win.uptime_s = t;
+                win.in_min_mv = win_in_min < 99999.0f ? (uint16_t) win_in_min : 0;
+                win.in_last_mv = in > 0 ? (uint16_t) in : 0;
+                win.mhz = (uint16_t) power_management->frequency_value;
+                win.sag_mhz = (uint16_t) power_management->sag_mhz;
+                win.throttle_mhz = (uint16_t) power_management->throttle_mhz;
+                win.set_mv = nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE);
+                pwr_save(&win);
+                last_save = t;
+                memset(&win, 0, sizeof(win));
+                win_in_min = 99999.0f;
+            }
+        }
+
         // User pause, hardware fault, or all pools unreachable
         bool wants_stop = sys_module->mining_paused || sys_module->hardware_fault || sys_module->pools_unavailable;
         if (wants_stop && !is_paused) {
@@ -317,6 +461,9 @@ void POWER_MANAGEMENT_task(void * pvParameters)
             throttle_steps = 0;
             throttle_hot_polls = 0;
             throttle_cool_polls = 0;
+            sag_steps = 0;
+            sag_low_polls = 0;
+            sag_ok_polls = 0;
         }
         bool auto_fan = nvs_config_get_bool(NVS_CONFIG_AUTO_FAN_SPEED);
         if (tuning || GLOBAL_STATE->SELF_TEST_MODULE.is_active || !auto_fan) {
@@ -343,7 +490,7 @@ void POWER_MANAGEMENT_task(void * pvParameters)
                 throttle_cool_polls = 0;
                 if (++throttle_hot_polls >= THROTTLE_DOWN_POLLS) {
                     throttle_hot_polls = 0;
-                    float next = asic_frequency - (throttle_steps + 1) * THROTTLE_STEP_MHZ;
+                    float next = asic_frequency - (throttle_steps + sag_steps + 1) * THROTTLE_STEP_MHZ;
                     if (throttle_steps < THROTTLE_MAX_STEPS && next >= THROTTLE_FLOOR_MHZ) {
                         throttle_steps++;
                         ESP_LOGW(TAG, "Heat throttle: %.0f MHz (set %.0f). Chip %.1fC, target %.0fC, fan %.0f%%, VR %.1fC",
@@ -358,7 +505,9 @@ void POWER_MANAGEMENT_task(void * pvParameters)
                 if (throttle_steps == 0) {
                     throttle_cool_polls = 0;
                 } else if (cool) {
-                    if (++throttle_cool_polls >= THROTTLE_UP_POLLS) {
+                    // tune15: far under the cool line, the clock runs 5x faster (~1 min a step).
+                    throttle_cool_polls += power_management->fan_perc < THROTTLE_FAN_FAST ? THROTTLE_FAST_GAIN : 1;
+                    if (throttle_cool_polls >= THROTTLE_UP_POLLS) {
                         throttle_cool_polls = 0;
                         throttle_steps--;
                         ESP_LOGI(TAG, "Heat throttle: back up to %.0f MHz (set %.0f). Chip %.1fC, fan %.0f%%",
@@ -377,8 +526,48 @@ void POWER_MANAGEMENT_task(void * pvParameters)
                 }
             }
         }
+        // ---- Solo45 tune15 power-sag guard ----
+        sag_mv_now = nvs_config_get_u16(NVS_CONFIG_SOLO45_SAG_MV);
+        bool five_volt = in_avg > SAG_BOARD_MIN_MV && in_avg < SAG_BOARD_MAX_MV;
+        if (tuning || GLOBAL_STATE->SELF_TEST_MODULE.is_active || sag_mv_now == 0 || !five_volt) {
+            if (sag_steps > 0) {
+                ESP_LOGI(TAG, "Power-sag guard off (tuning, self-test or switched off)");
+            }
+            sag_steps = 0;
+            sag_low_polls = 0;
+            sag_ok_polls = 0;
+        } else if (in_avg < sag_mv_now) {
+            sag_ok_polls = 0;
+            if (++sag_low_polls >= SAG_DOWN_POLLS) {
+                sag_low_polls = 0;
+                float next = asic_frequency - (throttle_steps + sag_steps + 1) * THROTTLE_STEP_MHZ;
+                if (sag_steps < SAG_STEP_MAX && next >= THROTTLE_FLOOR_MHZ) {
+                    sag_steps++;
+                    ESP_LOGW(TAG, "Power sag: input %.0f mV under %u mV for 10 s, %.0f MHz (set %.0f), %.1f W",
+                             in_avg, sag_mv_now, next, asic_frequency, power_management->power);
+                }
+            }
+        } else {
+            if (sag_low_polls > 0) {
+                sag_low_polls--;
+            }
+            if (sag_steps == 0) {
+                sag_ok_polls = 0;
+            } else if (in_avg >= sag_mv_now + SAG_HYST_MV) {
+                if (++sag_ok_polls >= SAG_UP_POLLS) {
+                    sag_ok_polls = 0;
+                    sag_steps--;
+                    ESP_LOGI(TAG, "Power sag: back up 25 MHz (sag -%u MHz now), input %.0f mV",
+                             (unsigned) (sag_steps * THROTTLE_STEP_MHZ), in_avg);
+                }
+            } else {
+                sag_ok_polls = sag_ok_polls > THROTTLE_COOL_DECAY ? sag_ok_polls - THROTTLE_COOL_DECAY : 0;
+            }
+        }
+        power_management->sag_mhz = sag_steps * THROTTLE_STEP_MHZ;
+
         power_management->throttle_mhz = throttle_steps * THROTTLE_STEP_MHZ;
-        asic_frequency -= power_management->throttle_mhz;
+        asic_frequency -= power_management->throttle_mhz + power_management->sag_mhz;
         // ---- end heat throttle ----
 
         if (core_voltage != last_core_voltage) {

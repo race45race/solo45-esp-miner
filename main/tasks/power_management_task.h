@@ -19,6 +19,7 @@ typedef struct
     float current;
     float core_voltage;
     float throttle_mhz; // Solo45 heat throttle: MHz below the set frequency right now (0 = not throttling)
+    float sag_mhz;      // Solo45 tune15 power-sag guard: MHz below the set frequency right now
     // Solo45 auto-tuner: while tune_active, these RAM-only values replace the
     // saved frequency and voltage (and the heat throttle stands aside).
     bool tune_active;
@@ -29,5 +30,8 @@ typedef struct
 void POWER_MANAGEMENT_init_frequency(GlobalState * GLOBAL_STATE);
 
 void POWER_MANAGEMENT_task(void * pvParameters);
+
+// tune15: adds solo45Power (sag guard + power log) to a cJSON object.
+void POWER_MANAGEMENT_add_json(void * root, GlobalState * GLOBAL_STATE);
 
 #endif
