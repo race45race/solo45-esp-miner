@@ -429,7 +429,7 @@ void SYSTEM_clean_jobs_queue(GlobalState * GLOBAL_STATE)
     queue_clear(&GLOBAL_STATE->stratum_queue);
 
     pthread_mutex_lock(&GLOBAL_STATE->valid_jobs_lock);
-    for (int i = 0; i < MAX_ASIC_JOBS; i = i + 4) {
+    for (int i = 0; i < MAX_ASIC_JOBS; i++) {
         GLOBAL_STATE->valid_jobs[i] = 0;
     }
     pthread_mutex_unlock(&GLOBAL_STATE->valid_jobs_lock);
@@ -444,8 +444,9 @@ void SYSTEM_clean_jobs_queue(GlobalState * GLOBAL_STATE)
 // Only a real change of block counts: pools also send clean_jobs for the same
 // block (Solo45's full template after its empty-block-first job, a payout
 // change), and that work is still valid. Called for every job before it is
-// queued, so the new block's job is sent (and marked valid) after this. Unlike
-// SYSTEM_clean_jobs_queue it leaves the queue and the hashrate measurements alone.
+// queued, so the new block's job is sent (and marked valid) after this. Queued
+// jobs for the old block are dropped; hashrate measurements are left alone.
+// Same-block clean jobs return early and do not touch the queue or valid_jobs.
 static bool s_prev_hash_changed = false;   // tune12: did the last notify start a new block?
 
 void SYSTEM_note_prev_hash(GlobalState * GLOBAL_STATE, const void * prev_hash, size_t len)
@@ -472,7 +473,12 @@ void SYSTEM_note_prev_hash(GlobalState * GLOBAL_STATE, const void * prev_hash, s
     for (int i = 0; i < MAX_ASIC_JOBS; i++) {
         GLOBAL_STATE->valid_jobs[i] = 0;
     }
+    GLOBAL_STATE->force_job_sends++;
     pthread_mutex_unlock(&GLOBAL_STATE->valid_jobs_lock);
+    // Drop queued jobs for the old block so create_jobs_task picks up the new
+    // one next, even if the pool omitted clean_jobs. Do not reset hashrate
+    // here (SYSTEM_clean_jobs_queue still does that on a new-block clean).
+    queue_clear(&GLOBAL_STATE->stratum_queue);
     ESP_LOGI(TAG, "New block: jobs for the previous block invalidated");
 }
 
@@ -523,6 +529,9 @@ static void flush_finish_locked(flush_ev_t * out)
 void SYSTEM_flush_note_notify(const char * job_id, int64_t t0_us)
 {
     if (job_id == NULL || job_id[0] == 0) return;
+    // nvs_config_get_u16 takes a FreeRTOS mutex — never call it inside a
+    // critical section (interrupts disabled). Read the mode first.
+    uint8_t flush_mode = (uint8_t) nvs_config_get_u16(NVS_CONFIG_SOLO45_FLUSH_MODE);
     flush_ev_t old;
     bool had_old = false;
     taskENTER_CRITICAL(&s_flush_mux);
@@ -535,7 +544,7 @@ void SYSTEM_flush_note_notify(const char * job_id, int64_t t0_us)
     s_flush_cur.t0 = t0_us;
     s_flush_cur.new_block = s_prev_hash_changed;
     s_flush_cur.job_age_us = s_last_send_us ? (int32_t) (t0_us - s_last_send_us) : -1;
-    s_flush_cur.mode = (uint8_t) nvs_config_get_u16(NVS_CONFIG_SOLO45_FLUSH_MODE);
+    s_flush_cur.mode = flush_mode;
     s_flush_cur.dropped0 = g_solo45_dropped_nonces;
     s_flush_total++;
     taskEXIT_CRITICAL(&s_flush_mux);

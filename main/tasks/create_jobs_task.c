@@ -42,6 +42,42 @@ static void free_work_item(GlobalState *GLOBAL_STATE, void *work, stratum_protoc
     }
 }
 
+static bool consume_force_job_send(GlobalState *gs)
+{
+    bool force = false;
+    pthread_mutex_lock(&gs->valid_jobs_lock);
+    if (gs->force_job_sends > 0) {
+        gs->force_job_sends--;
+        force = true;
+    }
+    pthread_mutex_unlock(&gs->valid_jobs_lock);
+    return force;
+}
+
+static bool new_block_pending(GlobalState *gs)
+{
+    pthread_mutex_lock(&gs->valid_jobs_lock);
+    bool pending = gs->force_job_sends > 0;
+    pthread_mutex_unlock(&gs->valid_jobs_lock);
+    return pending;
+}
+
+// If a new prevhash arrived while we were mid-construct, drop this job
+// instead of marking a stale job valid on the chip.
+static bool discard_if_stale_block(GlobalState *gs, bm_job *job)
+{
+    if (!new_block_pending(gs)) {
+        return false;
+    }
+    ESP_LOGI(TAG, "Dropping in-flight job; a newer block arrived");
+    if (job) {
+        free(job->jobid);
+        free(job->extranonce2);
+        free(job);
+    }
+    return true;
+}
+
 void create_jobs_task(void *pvParameters)
 {
     GlobalState *GLOBAL_STATE = (GlobalState *)pvParameters;
@@ -145,13 +181,24 @@ void create_jobs_task(void *pvParameters)
             } else {
                 clean = ((mining_notify *)current_work)->clean_jobs;
             }
-            if (!clean) {
+            // Send immediately on a new prevhash even if the pool omitted
+            // clean_jobs, otherwise the chip keeps hashing already-invalidated
+            // work for up to the 500 ms BM1370 job interval. Same-block clean
+            // jobs still take the clean path (burst/flush-mode copies).
+            bool force = consume_force_job_send(GLOBAL_STATE);
+            if (!clean && !force) {
                 continue;
             }
-            burst = true;
+            burst = clean;
         } else {
             if (current_work == NULL) {
                 vTaskDelay(100 / portTICK_PERIOD_MS);
+                continue;
+            }
+            // A new block was signalled but we don't have the new job yet —
+            // don't keep rolling extranonce on the stale template.
+            if (new_block_pending(GLOBAL_STATE)) {
+                timeout_ms = 20;
                 continue;
             }
             // SV2 standard channel: the ASIC has enough nonce+version space
@@ -238,6 +285,10 @@ static void generate_work(GlobalState *GLOBAL_STATE, mining_notify *notification
         return;
     }
 
+    if (discard_if_stale_block(GLOBAL_STATE, next_job)) {
+        return;
+    }
+
     ASIC_send_work(GLOBAL_STATE, next_job);
     SYSTEM_flush_note_sent(notification->job_id);   // tune12: T1
 }
@@ -310,6 +361,10 @@ static void generate_work_sv2(GlobalState *GLOBAL_STATE, sv2_job_t *sv2_job, dou
         free(next_job->jobid);
         free(next_job->extranonce2);
         free(next_job);
+        return;
+    }
+
+    if (discard_if_stale_block(GLOBAL_STATE, next_job)) {
         return;
     }
 
@@ -416,6 +471,10 @@ static void generate_work_sv2_ext(GlobalState *GLOBAL_STATE, sv2_ext_job_t *ext_
         free(next_job->jobid);
         free(next_job->extranonce2);
         free(next_job);
+        return;
+    }
+
+    if (discard_if_stale_block(GLOBAL_STATE, next_job)) {
         return;
     }
 
