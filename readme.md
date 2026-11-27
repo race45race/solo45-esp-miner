@@ -6,6 +6,7 @@
 - Install, and how to go back to stock: [solo45/INSTALL.md](solo45/INSTALL.md)
 - ⚠️ **Install with the Bitaxe's own Settings → Update page only.** These are update files, not full flash images: don't use the web flasher, esptool or any USB flasher with them.
 - Downloads: [Releases](https://github.com/race45race/solo45-esp-miner/releases) (the files are also in [releases/tune9-beta1](releases/tune9-beta1))
+- Newest source: **tune15** on `main` (not released yet; changes in [solo45/CHANGELOG.md](solo45/CHANGELOG.md)). Ideas and reviews welcome in Issues.
 - Build: `git clone --recursive`, then ESP-IDF v6.0.2, `idf.py set-target esp32s3 build`
 
 The original ESP-Miner readme follows.

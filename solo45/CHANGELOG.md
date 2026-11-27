@@ -1,5 +1,30 @@
 # Changelog
 
+## tune15 — source only, not released yet (2026-11-27)
+
+This is the firmware the author's own Bitaxe Gammas run now. No download yet: build it yourself, or
+wait for a release. On top of tune9 beta 1 (8 more patches, in order):
+
+1. Overheat safe mode: a hot power-stage (TPS546) reading must also last 3 s, like a chip reading (one bad
+   read tripped a cool Bitaxe); recover 100 MHz slower at the same voltage instead of also cutting 100 mV,
+   which stopped a hash domain.
+2. Auto-tuner fine refine: around the best sweep point try 5 mV less, then +/-6 and +/-12 MHz (the PLL
+   reaches ~4-6 MHz steps); clean points join the usual pick and 10-minute check.
+3. Clean-job flush latency (measurement only): time each clean_jobs notify from the socket read to its first
+   job written to the chip and the first nonce back; last 20 events in /api/system/info as solo45Flush.
+4. Flush diagnostics: how long the chip had been on its previous job and how many nonces it returned before
+   the clean job's first nonce; optional solo45FlushMode 0-3 sends extra copies of a clean job (default 0 = off).
+5. Count nonces dropped as old work (droppedBetween per flush event). A same-block clean job clears the
+   queue but keeps the chip's jobs valid (shares for the same block are still good); a new block still
+   invalidates everything.
+6. Domain watchdog: also catch a chip that goes completely silent.
+7. Auto-tuner error limit 0.65 % by default, settable in hundredths (solo45TuneMaxErr100); the 10-minute
+   check also fails if its last 3 minutes go over the limit.
+8. Heat throttle steps back up ~5x faster while the fan is under 60 %; power-sag guard (input voltage) and
+   a power log.
+
+Web page source: solo45/webui/index.html is now solo45-ui-10.
+
 ## tune9 — beta 1 (2026-11-13)
 
 On top of ESP-Miner v2.15.3 (12 patches, in order):

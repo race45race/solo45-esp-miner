@@ -115,8 +115,9 @@ tr.best td{color:var(--accent)}
   <section id="p-overview" class="tabp">
     <div class="tiles" id="tiles"></div>
     <div class="card">
-      <div class="row" style="justify-content:space-between"><h3>Last hour (while this page is open)</h3><div class="legend"><span><i class="dot" style="--c:var(--t-hash)"></i>GH/s</span><span><i class="dot" style="--c:var(--t-chip)"></i>chip °C</span></div></div>
+      <div class="row" style="justify-content:space-between"><h3 id="chartTitle">Last hour (while this page is open)</h3><div class="legend"><span><i class="dot" style="--c:var(--t-hash)"></i>GH/s</span><span><i class="dot" style="--c:var(--t-chip)"></i>chip °C</span></div></div>
       <div id="chart"></div>
+      <div class="row" id="longRow" hidden style="margin-top:8px"><button class="btn ghost" id="longOn">Keep 24 h of history on this miner</button><span class="sub">The miner then keeps a reading every 2 minutes in its spare memory (about 58 KB), so this chart shows a full day even when no page was open. No restart needed.</span><span class="msg" id="longMsg"></span></div>
     </div>
     <div class="grid2">
       <div class="card"><h3>Health at a glance</h3><div id="health" style="display:flex;flex-direction:column;gap:8px"></div></div>
@@ -150,7 +151,7 @@ tr.best td{color:var(--accent)}
         <div class="row">
           <label for="tcap">Watt cap<input id="tcap" type="number" min="5" max="400"></label>
           <label for="tmv">Max voltage (mV, 0 = auto)<input id="tmv" type="number" min="0" max="1400" step="10"></label>
-          <label for="terr">Max errors %<input id="terr" type="number" min="0.1" max="5" step="0.1"></label>
+          <label for="terr">Max errors %<input id="terr" type="number" min="0.1" max="5" step="0.05"></label>
         </div>
         <div class="row"><button class="btn" id="tstart">Start tune</button><button class="btn ghost" id="tstop">Stop</button></div>
         <div class="msg" id="tmsg" role="status"></div>
@@ -176,7 +177,7 @@ tr.best td{color:var(--accent)}
         <h3>Change pools</h3>
         <p class="sub">Leave a password empty to keep the one saved now.</p>
         <div id="poolForms"></div>
-        <div class="row"><button class="btn" id="psave">Save pools</button><button class="btn ghost" id="preload">Reload</button></div>
+        <div class="row"><button class="btn" id="psave">Save pools</button><button class="btn ghost" id="preload">Reload</button><button class="btn ghost" id="prestart" hidden>Restart now</button></div>
         <div class="msg" id="pmsg" role="status"></div>
       </div>
     </div>
@@ -258,6 +259,16 @@ const rateColor = r => r==null?"var(--muted)":r>=10?"var(--bad)":r>=3?"var(--war
 
 let info = null, formsFilled = false, mode = 1, lastOk = 0;
 let hist = []; try { hist = JSON.parse(localStorage.getItem("s45hist")||"[]"); } catch(e) { hist = []; }
+let longHist = [], longAt = 0;  // the miner's own history (statistics), when it keeps one: [[ms, GH/s, chip °C]]
+async function pollLong(){
+  if (!(info && info.statsFrequency > 0) || Date.now() - longAt < 120e3) return;
+  longAt = Date.now();
+  try {
+    const s = await api("/api/system/statistics?columns=hashrate_10m,asicTemp");
+    const iH = s.labels.indexOf("hashrate_10m"), iT = s.labels.indexOf("asicTemp"), iS = s.labels.indexOf("timestamp"), now = Date.now();
+    longHist = (s.statistics||[]).map(r => [now - (s.currentTimestamp - r[iS]), Math.round(r[iH]||0), +(r[iT]||0).toFixed(1)]).filter(r => r[1] > 0);
+  } catch(e) { longHist = []; }
+}
 const errWin = [];   // [{t, counts:[...]}] for the last 2 minutes
 const domWin = [];   // last few domain readings; one reading jumps around a lot, so tiles show a 30 s average
 const DOM_N = 6;
@@ -287,6 +298,7 @@ async function poll(){
   try {
     info = await api("/api/system/info");
     lastOk = Date.now(); $("#offline").hidden = true;
+    pollLong();
     const now = Date.now();
     hist.push([now, Math.round(info.hashRate||0), +(info.temp||0).toFixed(1)]);
     while (hist.length && (hist.length>HIST_MAX || now-hist[0][0]>3600e3)) hist.shift();
@@ -343,6 +355,8 @@ function render(){
   if (minDom!=null) p.push(minDom<25 ? `<span class="pill bad">Domain stalled</span>` : `<span class="pill ok">${allDom.length}/${allDom.length} domains hashing</span>`);
   if (worst>=0 && rates[worst]>=10) p.push(`<span class="pill bad">Chip ${worst+1}: ${fmt(rates[worst],1)} errors/min</span>`);
   if (d.solo45ThrottleMhz) p.push(`<span class="pill warn">Heat throttle −${d.solo45ThrottleMhz} MHz</span>`);
+  const sp = d.solo45Power || null;
+  if (sp && sp.sagMhz) p.push(`<span class="pill warn">Power sag −${sp.sagMhz} MHz</span>`);
   if (tune.state==="running"||tune.state==="validating") p.push(`<span class="pill warn">Tuning…</span>`);
   $("#pills").innerHTML = p.join("");
   $("#block").hidden = !d.showNewBlock;
@@ -361,6 +375,8 @@ function render(){
     [domColor(minDom==null?100:minDom), minDom==null?"No domain data yet":`Weakest domain at ${fmt(minDom)}% of its share`],
     [rateColor(totalRate), totalRate==null?"Measuring chip errors (needs 30 s)…":`${fmt(totalRate,1)} chip errors/min · ${fmt(d.errorPercentage,2)}% of work${totalRate>=10?" (see Chips & domains)":""}`],
     [d.solo45ThrottleMhz?"var(--warn)":"var(--good)", d.solo45ThrottleMhz?`Heat throttle: running ${d.actualFrequency} MHz (set ${d.frequency})`:"No heat throttle"],
+    ...(sp ? [[sp.sagMhz?"var(--warn)":"var(--good)", !sp.sagMv ? "Power-sag guard off" :
+      `Input ${fmt((sp.inAvgMv||0)/1000,2)} V (lowest ${fmt((sp.inMinMv||0)/1000,2)} V) · sag guard at ${fmt(sp.sagMv/1000,2)} V${sp.sagMhz?`: running −${sp.sagMhz} MHz`:""}`]] : []),
     [d.sharesRejected?"var(--warn)":"var(--good)", `${fmt(d.sharesAccepted)} shares accepted, ${fmt(d.sharesRejected)} rejected`],
     [d.wifiRSSI>-70?"var(--good)":"var(--warn)", `Wi-Fi signal ${d.wifiRSSI} dBm`]
   ].map(([c,t])=>`<div class="hrow" style="--c:${c}"><span class="dot"></span>${esc(t)}</div>`).join("");
@@ -372,20 +388,24 @@ function render(){
     ["Uptime", upt(d.uptimeSeconds||0)],
     ["Best share ever", diff(d.bestDiff)]
   ]);
-  $("#chart").innerHTML = histChart();
+  const useLong = longHist.length >= 10;
+  $("#chartTitle").textContent = useLong ? `Last ${Math.max(1, Math.round((longHist[longHist.length-1][0]-longHist[0][0])/3600e3))} h (kept on the miner)` : "Last hour (while this page is open)";
+  $("#chart").innerHTML = histChart(useLong ? longHist : hist);
+  $("#longRow").hidden = !(d.statsFrequency === 0);
 
   renderChips(chips, rates, e, worst, avg);
   renderTune(tune);
   renderPool(d);
   $("#fwkv").innerHTML = kv([
     ["Firmware", d.version], ["Board", `${d.boardVersion} · ${d.ASICModel}`], ["Page", d.useCustomWWW?"Solo45 page":"stock page"],
-    ["Wi-Fi", `${d.wifiStatus||""} · ${d.wifiRSSI} dBm`], ["Free memory", `${fmt((d.freeHeap||0)/1024)} KB`], ["Restart reason", d.resetReason||"–"]
+    ["Wi-Fi", `${d.wifiStatus||""} · ${d.wifiRSSI} dBm`], ["Free memory", `${fmt((d.freeHeap||0)/1024)} KB`], ["Restart reason", d.resetReason||"–"],
+    ...(sp && sp.prev ? [["Before last restart", `last log at ${upt(sp.prev.uptimeS)} up · lowest input ${fmt(sp.prev.inMinMv/1000,2)} V · max ${fmt(sp.prev.wMax,1)} W · chip ${fmt(sp.prev.chipMax,1)} °C · ${sp.prev.mhz} MHz${sp.prev.sagMhz?` (sag −${sp.prev.sagMhz})`:""}${sp.prev.throttleMhz?` (heat −${sp.prev.throttleMhz})`:""}`]] : [])
   ]);
   $("#pause").textContent = d.miningPaused ? "Resume mining" : "Pause mining";
 }
 function kv(rows){ return rows.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join(""); }
 
-function histChart(){
+function histChart(hist){
   if (hist.length<2) return `<p class="sub">Collecting… the chart fills in while this page is open.</p>`;
   const W=900,H=200,L=50,R=44,T=12,B=26;
   const t0=hist[0][0], t1=hist[hist.length-1][0];
@@ -396,7 +416,7 @@ function histChart(){
   let g="";
   for(let v=0; v<=hTop; v+=step) g+=`<line x1="${L}" x2="${W-R}" y1="${Yh(v)}" y2="${Yh(v)}" stroke="var(--line)"/><text x="${L-6}" y="${Yh(v)+4}" text-anchor="end">${fmt(v)}</text>`;
   for(let v=cLo; v<=cHi; v+=10) g+=`<text x="${W-R+6}" y="${Yc(v)+4}">${v}°</text>`;
-  const mins=Math.round((t1-t0)/60e3); g+=`<text x="${L}" y="${H-6}">${mins} min ago</text><text x="${W-R}" y="${H-6}" text-anchor="end">now</text>`;
+  const mins=Math.round((t1-t0)/60e3); g+=`<text x="${L}" y="${H-6}">${mins>=120?Math.round(mins/60)+" h":mins+" min"} ago</text><text x="${W-R}" y="${H-6}" text-anchor="end">now</text>`;
   const ph=hist.map((h,i)=>`${i?"L":"M"}${X(h[0]).toFixed(1)},${Yh(h[1]).toFixed(1)}`).join("");
   const area=`${ph}L${X(t1)},${Yh(0)}L${X(t0)},${Yh(0)}Z`;
   const pc=hist.filter(h=>h[2]>0).map((h,i)=>`${i?"L":"M"}${X(h[0]).toFixed(1)},${Yc(h[2]).toFixed(1)}`).join("");
@@ -480,19 +500,33 @@ function tuneChart(P, best){
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Hashrate at each tested clock">${g}<path d="${path}" fill="none" stroke="var(--t-hash)" stroke-width="2"/>${dots}<text x="4" y="${H-10}">MHz</text></svg>`;
 }
 
+/* how the miner talks to a pool: Stratum V2 (encrypted), V1 over TLS, or plain V1 */
+const how = p => p.stratumProtocol==="SV2" ? " · SV2" : +p.stratumTLS ? " · TLS" : "";
 function renderPool(d){
   const pools=d.pools||[], pri=pools.find(p=>p.id===d.primaryPoolIndex)||pools[0]||{}, sec=pools.find(p=>p.id===d.secondaryPoolIndex)||pools[1]||{};
   $("#poolkv").innerHTML = kv([
     ["Now on", d.isUsingFallbackStratum?"backup pool":"main pool"],
-    ["Main pool", pri.stratumURL?`${pri.stratumURL}:${pri.stratumPort}`:"–"],
-    ["Backup pool", sec.stratumURL?`${sec.stratumURL}:${sec.stratumPort}`:"–"],
+    ["Main pool", pri.stratumURL?`${pri.stratumURL}:${pri.stratumPort}${how(pri)}`:"–"],
+    ["Backup pool", sec.stratumURL?`${sec.stratumURL}:${sec.stratumPort}${how(sec)}`:"–"],
     ["Reply time", `${fmt(d.responseTime,1)} ms`],
     ["Pool difficulty", diff(d.poolDifficulty)],
     ["Accepted / rejected", `${fmt(d.sharesAccepted)} / ${fmt(d.sharesRejected)}`],
     ["Block height", fmt(d.blockHeight)],
     ["Network difficulty", diff(d.networkDifficulty)],
-    ["Coinbase tag", d.scriptsig||"–"]
+    ["Coinbase tag", d.scriptsig||"–"],
+    ["Pays", pays(d)]
   ]);
+}
+
+/* where the pool's block reward goes, from the miner's coinbase decode (only while decode is on for the pool in use) */
+function pays(d){
+  const on = d.isUsingFallbackStratum ? d.fallbackStratumDecodeCoinbase : d.stratumDecodeCoinbase;
+  if (!on) return "decode is off";
+  const outs=(d.coinbaseOutputs||[]).filter(o=>o.value>0 && !String(o.address||"").startsWith("OP_RETURN"));
+  if (!outs.length) return "waiting for a job";
+  const short=a=>{ a=String(a||"?"); return a.length>20 ? a.slice(0,10)+"…"+a.slice(-8) : a; };
+  const total=outs.reduce((s,o)=>s+o.value,0);
+  return outs.map(o=>`${short(o.address)} ${fmt(o.value/1e8,8)} BTC (${fmt(100*o.value/total,1)}%)`).join(", ");
 }
 
 /* ---------- forms ---------- */
@@ -502,15 +536,33 @@ function fillForms(){
   $("#starget").value=d.temptarget; $("#smin").value=d.minFanSpeed; $("#sman").value=d.manualFanSpeed; $("#shost").value=d.hostname||"";
   $("#tcap").value = d.solo45TuneMaxW || Math.round((d.maxPower||30)*0.9);
   $("#tmv").value = d.solo45TuneMaxMv || 0;
-  $("#terr").value = d.solo45TuneMaxErr ? d.solo45TuneMaxErr/10 : 1.0;
+  $("#terr").value = d.solo45TuneMaxErr100 ? d.solo45TuneMaxErr100/100 : (d.solo45TuneMaxErr ? d.solo45TuneMaxErr/10 : 0.65);
   const pools=d.pools||[];
   $("#poolForms").innerHTML = [["Main",d.primaryPoolIndex],["Backup",d.secondaryPoolIndex]].map(([name,id])=>{
     const p=pools.find(x=>x.id===id); if(!p) return "";
-    return `<fieldset data-id="${id}" style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;margin:0"><legend class="lbl">${name} pool</legend>
-      <div class="row"><label>Address<input class="wide" data-f="stratumURL" value="${esc(p.stratumURL)}"></label><label>Port<input data-f="stratumPort" type="number" min="1" max="65535" value="${esc(p.stratumPort)}"></label></div>
-      <div class="row"><label>Worker (payout address.name)<input class="wide" data-f="stratumUser" value="${esc(p.stratumUser)}"></label><label>Password<input data-f="stratumPassword" type="password" autocomplete="off" placeholder="unchanged"></label></div></fieldset>`;
+    const v2 = p.stratumProtocol==="SV2", tls = +p.stratumTLS||0;
+    const opt = (val,label,cur) => `<option value="${val}"${String(cur)===String(val)?" selected":""}>${label}</option>`;
+    const cert = p.stratumCert && p.stratumCert!=="x" ? p.stratumCert : "";
+    return `<fieldset data-id="${id}" style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;margin:0;min-width:0"><legend class="lbl">${name} pool</legend>
+      <div class="row"><label>Protocol<select data-f="stratumProtocol">${opt("SV1","Stratum V1",p.stratumProtocol||"SV1")}${opt("SV2","Stratum V2",p.stratumProtocol)}</select></label>
+        <label>Address<input class="wide" data-f="stratumURL" value="${esc(p.stratumURL)}"></label><label>Port<input data-f="stratumPort" type="number" min="1" max="65535" value="${esc(p.stratumPort)}"></label></div>
+      <div class="row"><label>Worker (payout address.name)<input class="wide" data-f="stratumUser" value="${esc(p.stratumUser)}"></label><label>Password<input data-f="stratumPassword" type="password" autocomplete="off" placeholder="unchanged"></label></div>
+      <div class="row" data-show="v2"${v2?"":" hidden"}><label style="flex:1 1 300px;min-width:0;max-width:560px">Pool's authority key (Stratum V2)<input data-f="stratumV2AuthorityPubkey" value="${esc(p.stratumV2AuthorityPubkey||"")}" placeholder="from the pool's settings page" spellcheck="false" style="width:100%"></label>
+        <label>Channel<select data-f="stratumV2ChannelType">${opt("extended","Extended",p.stratumV2ChannelType||"extended")}${opt("standard","Standard",p.stratumV2ChannelType)}</select></label></div>
+      <div class="row" data-show="v1"${v2?" hidden":""}><label>TLS (encryption)<select data-f="stratumTLS" style="width:230px" title="On: the miner checks the pool's certificate, with the usual public CAs or with a certificate you paste">${opt(0,"Off",tls)}${opt(1,"On (public CAs)",tls)}${opt(2,"On (my certificate)",tls)}</select></label>
+        <span class="sub" style="font-size:12px;max-width:340px">Only for pools that offer a TLS port (often stratum+ssl). Your own pools on this network don't need it.</span></div>
+      <label data-show="cert"${!v2&&tls===2?"":" hidden"}>Pool's CA certificate (PEM)<textarea data-f="stratumCert" rows="5" spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----" style="font:12px var(--f-data);color:var(--fg);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 10px;width:100%;max-width:560px">${esc(cert)}</textarea></label>
+      <label class="chk"><input data-f="stratumDecodeCoinbase" type="checkbox"${p.stratumDecodeCoinbase?" checked":""}> Decode coinbase (show where this pool pays)</label></fieldset>`;
   }).join("");
 }
+/* show only the fields that fit the protocol and TLS choice */
+$("#poolForms").addEventListener("change", e => {
+  const fs=e.target.closest("fieldset"); if(!fs) return;
+  const v2=fs.querySelector('[data-f="stratumProtocol"]').value==="SV2", tls=+fs.querySelector('[data-f="stratumTLS"]').value;
+  fs.querySelector('[data-show="v2"]').hidden=!v2;
+  fs.querySelector('[data-show="v1"]').hidden=v2;
+  fs.querySelector('[data-show="cert"]').hidden=v2||tls!==2;
+});
 $("#sreload").onclick=()=>{ if(info){fillForms(); say("#smsg","Reloaded from the miner.");} };
 $("#preload").onclick=()=>{ if(info){fillForms(); say("#pmsg","Reloaded from the miner.");} };
 
@@ -534,18 +586,27 @@ $("#ssave").onclick = async () => {
 };
 
 $("#psave").onclick = async () => {
-  const pools=(info.pools||[]).map(p=>{ const q={...p}; delete q.stratumPassword; return q; });
+  // "*****" tells the firmware to keep the saved password; a pool sent without one gets the password "x"
+  const pools=(info.pools||[]).map(p=>({...p, stratumPassword:"*****"}));
   for (const fs of document.querySelectorAll("#poolForms fieldset")) {
     const q=pools.find(p=>p.id===+fs.dataset.id); if(!q) continue;
-    for (const inp of fs.querySelectorAll("input")) {
+    const v2=fs.querySelector('[data-f="stratumProtocol"]').value==="SV2", tls=+fs.querySelector('[data-f="stratumTLS"]').value;
+    const pem=fs.querySelector('[data-f="stratumCert"]').value.trim();
+    if (v2 && !fs.querySelector('[data-f="stratumV2AuthorityPubkey"]').value.trim()) return say("#pmsg","Stratum V2 needs the pool's authority key.",false);
+    if (!v2 && tls===2 && !/-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----/.test(pem)) return say("#pmsg","Paste the pool's CA certificate (PEM, BEGIN/END CERTIFICATE) or pick another TLS choice.",false);
+    for (const inp of fs.querySelectorAll("input,select,textarea")) {
       const k=inp.dataset.f, val=inp.value.trim();
+      if (inp.type==="checkbox") { q[k]=inp.checked; continue; }
       if (k==="stratumPassword") { if (val) q.stratumPassword=val; continue; }
+      if (k==="stratumTLS") { if (!v2) q[k]=tls; continue; }
+      if (k==="stratumCert") { if (!v2 && tls===2) q[k]=pem; continue; }
+      if ((k==="stratumV2AuthorityPubkey" || k==="stratumV2ChannelType") && !v2) continue;
       if (k==="stratumPort") { const n=+val; if(!(n>=1&&n<=65535)) return say("#pmsg","Port must be 1–65535.",false); q[k]=n; continue; }
       if (k==="stratumURL" && !val) return say("#pmsg","A pool address can't be empty.",false);
       q[k]=val;
     }
   }
-  try { await patch({pools}); say("#pmsg","Pools saved. The miner reconnects on its own; restart it if it doesn't."); setTimeout(async()=>{await poll(); fillForms();},1500); }
+  try { await patch({pools}); say("#pmsg","Pools saved. Restart the miner to use them (the firmware only reads pool settings at start)."); $("#prestart").hidden=false; setTimeout(async()=>{await poll(); fillForms();},1500); }
   catch(e){ say("#pmsg","Not saved: "+e.message,false); }
 };
 
@@ -557,7 +618,7 @@ confirmBtn($("#tstart"),"Click again to start", async () => {
   if (!(w>=5&&w<=400)) return say("#tmsg","Watt cap must be 5–400 W.",false);
   if (!(mv===0||(mv>=1000&&mv<=1400))) return say("#tmsg","Max voltage must be 0 (auto) or 1000–1400 mV.",false);
   if (!(er>=0.1&&er<=5)) return say("#tmsg","Max errors must be 0.1–5%.",false);
-  try { await patch({solo45TuneMaxW:Math.round(w),solo45TuneMaxMv:Math.round(mv),solo45TuneMaxErr:Math.round(er*10),solo45TuneMode:mode});
+  try { await patch({solo45TuneMaxW:Math.round(w),solo45TuneMaxMv:Math.round(mv),solo45TuneMaxErr100:Math.round(er*100),solo45TuneMode:mode});
         say("#tmsg","Tune started. It takes 1–2 hours; you can close this page."); setTimeout(poll,1500); }
   catch(e){ say("#tmsg","Not started: "+e.message,false); }
 });
@@ -567,6 +628,14 @@ $("#tstop").onclick = async () => {
 };
 
 /* miner actions */
+confirmBtn($("#prestart"),"Click again to restart", async () => {
+  try { await post("/api/system/restart"); $("#prestart").hidden=true; say("#pmsg","Restarting with the new pools. The page reconnects by itself."); }
+  catch(e){ say("#pmsg","Restart failed: "+e.message,false); }
+});
+$("#longOn").onclick = async () => {
+  try { await patch({statsFrequency:120}); say("#longMsg","On: the chart fills in over the next hours."); longAt=0; setTimeout(poll,1500); }
+  catch(e){ say("#longMsg","Not changed: "+e.message,false); }
+};
 confirmBtn($("#restart"),"Click again to restart", async () => { try { await post("/api/system/restart"); say("#mmsg","Restarting. The page reconnects by itself."); } catch(e){ say("#mmsg","Restart failed: "+e.message,false); } });
 $("#identify").onclick = async () => { try { await post("/api/system/identify"); say("#mmsg","The miner's screen and LED are flashing."); } catch(e){ say("#mmsg",e.message,false); } };
 confirmBtn($("#pause"),"Click again", async () => {
@@ -580,7 +649,7 @@ confirmBtn($("#stock"),"Click again: switch & restart", async () => {
 });
 
 /* backup / restore */
-const BACKUP_KEYS=["frequency","coreVoltage","autofanspeed","temptarget","minFanSpeed","manualFanSpeed","hostname","solo45TuneMaxW","solo45TuneMaxMv","solo45TuneMaxErr"];
+const BACKUP_KEYS=["frequency","coreVoltage","autofanspeed","temptarget","minFanSpeed","manualFanSpeed","hostname","solo45TuneMaxW","solo45TuneMaxMv","solo45TuneMaxErr","solo45TuneMaxErr100","solo45SagMv"];
 $("#backup").onclick = () => {
   const b={solo45Backup:1, saved:new Date().toISOString(), from:info.hostname, firmware:info.version};
   for (const k of BACKUP_KEYS) if (info[k]!=null) b[k]=info[k];
