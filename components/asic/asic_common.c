@@ -158,46 +158,104 @@ int count_asic_chips(uint16_t asic_count, uint16_t chip_id, int chip_id_response
     return count_asic_chips_with_id_alias(asic_count, chip_id, chip_id, chip_id_response_length);
 }
 
+// Maximum bytes we'll scan while hunting for a preamble before giving up.
+// This is a safety valve against a stuck garbage stream — we never uart_flush()
+// remaining good frames just because one frame was corrupt.
+#define RECEIVE_WORK_RESYNC_MAX_BYTES 512
+#define RECEIVE_WORK_FIRST_TIMEOUT_MS 10000
+#define RECEIVE_WORK_RESYNC_TIMEOUT_MS 100
+
+// Find 0xAA 0x55 in buf[0..len). Returns the offset, or -1 if not found.
+int find_asic_preamble(const uint8_t *buf, int len)
+{
+    if (buf == NULL || len < 2) {
+        return -1;
+    }
+    for (int i = 0; i + 1 < len; i++) {
+        uint16_t p = ((uint16_t)buf[i] << 8) | buf[i + 1];
+        if (p == PREAMBLE) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 esp_err_t receive_work(uint8_t * buffer, int buffer_size, uint64_t *out_timestamp_us)
 {
-    int received = SERIAL_rx(buffer, buffer_size, 10000);
+    if (buffer == NULL || buffer_size < 2) {
+        return ESP_FAIL;
+    }
+
+    int got = 0;
+    int scanned = 0;
+
+    while (scanned < RECEIVE_WORK_RESYNC_MAX_BYTES) {
+        if (got < buffer_size) {
+            int timeout = (got == 0 && scanned == 0) ? RECEIVE_WORK_FIRST_TIMEOUT_MS
+                                                    : RECEIVE_WORK_RESYNC_TIMEOUT_MS;
+            int n = SERIAL_rx(buffer + got, (uint16_t)(buffer_size - got), (uint16_t)timeout);
+            if (n < 0) {
+                ESP_LOGE(TAG, "UART error in serial RX");
+                return ESP_FAIL;
+            }
+            if (n == 0) {
+                if (got == 0 && scanned == 0) {
+                    ESP_LOGD(TAG, "UART timeout in serial RX");
+                    return ESP_FAIL;
+                }
+                // Partial/garbage bytes and no more arrived — drop the partial
+                // local copy only. Leave anything still in the FIFO alone.
+                if (got > 0) {
+                    ESP_LOGW(TAG, "Incomplete UART frame (%d bytes), resyncing without flush", got);
+                }
+                return ESP_FAIL;
+            }
+            got += n;
+            scanned += n;
+        }
+
+        int pre = find_asic_preamble(buffer, got);
+        if (pre < 0) {
+            // Keep a trailing 0xAA in case the 0x55 arrives next.
+            if (got > 0 && buffer[got - 1] == (PREAMBLE >> 8)) {
+                buffer[0] = buffer[got - 1];
+                got = 1;
+            } else {
+                got = 0;
+            }
+            continue;
+        }
+
+        if (pre > 0) {
+            ESP_LOGW(TAG, "UART preamble resync: discarded %d byte(s)", pre);
+            memmove(buffer, buffer + pre, (size_t)(got - pre));
+            got -= pre;
+        }
+
+        if (got < buffer_size) {
+            continue;
+        }
+
+        if (out_timestamp_us) {
+            *out_timestamp_us = esp_timer_get_time();
+        }
+
+        if (crc5(buffer + 2, buffer_size - 2) != 0) {
+            ESP_LOGE(TAG, "Checksum failed on response");
+            ESP_LOG_BUFFER_HEX(TAG, buffer, buffer_size);
+            // Drop only this frame (already consumed into buffer). Any later
+            // frames remain in the UART FIFO for the next call.
+            return ESP_FAIL;
+        }
+
+        return ESP_OK;
+    }
+
     if (out_timestamp_us) {
         *out_timestamp_us = esp_timer_get_time();
     }
-
-    if (received < 0) {
-        ESP_LOGE(TAG, "UART error in serial RX");
-        return ESP_FAIL;
-    }
-
-    if (received == 0) {
-        ESP_LOGD(TAG, "UART timeout in serial RX");
-        return ESP_FAIL;
-    }
-
-    if (received != buffer_size) {
-        ESP_LOGE(TAG, "Invalid response length %i", received);
-        ESP_LOG_BUFFER_HEX(TAG, buffer, received);
-        SERIAL_clear_buffer();
-        return ESP_FAIL;
-    }
-
-    uint16_t received_preamble = (buffer[0] << 8) | buffer[1];
-    if (received_preamble != PREAMBLE) {
-        ESP_LOGE(TAG, "Preamble mismatch: got 0x%04x, expected 0x%04x", received_preamble, PREAMBLE);
-        ESP_LOG_BUFFER_HEX(TAG, buffer, received);
-        SERIAL_clear_buffer();
-        return ESP_FAIL;
-    }
-
-    if (crc5(buffer + 2, buffer_size - 2) != 0) {
-        ESP_LOGE(TAG, "Checksum failed on response");        
-        ESP_LOG_BUFFER_HEX(TAG, buffer, received);
-        SERIAL_clear_buffer();
-        return ESP_FAIL;
-    }
-
-    return ESP_OK;
+    ESP_LOGE(TAG, "UART resync gave up after %d byte(s) without a valid frame", scanned);
+    return ESP_FAIL;
 }
 
 void get_difficulty_mask(double difficulty, uint8_t *job_difficulty_mask)
