@@ -184,14 +184,13 @@ typedef struct GlobalState
     bool new_stratum_version_rolling_msg;
     bool reset_extranonce2;
 
-    // Solo45 tune16: increment on a real prevhash change so create_jobs_task
-    // sends the new block's job immediately, even if the pool omitted clean_jobs.
-    uint32_t force_job_sends;
-
     // Solo45 tune16: stratum liveness. last_rx is any complete pool message;
-    // inflight is shares submitted but not yet accepted/rejected.
+    // unanswered_since is when the first share sent after the last pool message
+    // went out (0 = none waiting). session counts connections, so a share from
+    // an earlier connection is never re-sent on a new one.
     uint64_t stratum_last_rx_us;
-    uint32_t stratum_inflight_submits;
+    uint64_t stratum_unanswered_since_us;
+    uint32_t stratum_session;
     bool stratum_reconnect_request;
 
     esp_transport_handle_t transport;

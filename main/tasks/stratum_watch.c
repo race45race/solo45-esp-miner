@@ -13,6 +13,7 @@ void stratum_watch_note_rx(GlobalState *gs)
     }
     taskENTER_CRITICAL(&gs->stratum_mux);
     gs->stratum_last_rx_us = (uint64_t)esp_timer_get_time();
+    gs->stratum_unanswered_since_us = 0;   // the pool is alive
     taskEXIT_CRITICAL(&gs->stratum_mux);
 }
 
@@ -22,22 +23,16 @@ void stratum_watch_note_submit_sent(GlobalState *gs)
         return;
     }
     taskENTER_CRITICAL(&gs->stratum_mux);
-    if (gs->stratum_inflight_submits < UINT32_MAX) {
-        gs->stratum_inflight_submits++;
+    if (gs->stratum_unanswered_since_us == 0) {
+        // Measure from the first share sent since the pool last said anything.
+        gs->stratum_unanswered_since_us = (uint64_t)esp_timer_get_time();
     }
     taskEXIT_CRITICAL(&gs->stratum_mux);
 }
 
 void stratum_watch_note_submit_resolved(GlobalState *gs)
 {
-    if (!gs) {
-        return;
-    }
-    taskENTER_CRITICAL(&gs->stratum_mux);
-    if (gs->stratum_inflight_submits > 0) {
-        gs->stratum_inflight_submits--;
-    }
-    taskEXIT_CRITICAL(&gs->stratum_mux);
+    (void)gs;   // the reply already went through stratum_watch_note_rx
 }
 
 void stratum_watch_request_reconnect(GlobalState *gs, const char *why)
@@ -61,9 +56,21 @@ void stratum_watch_on_connect(GlobalState *gs)
     }
     taskENTER_CRITICAL(&gs->stratum_mux);
     gs->stratum_reconnect_request = false;
-    gs->stratum_inflight_submits = 0;
+    gs->stratum_unanswered_since_us = 0;
     gs->stratum_last_rx_us = (uint64_t)esp_timer_get_time();
+    gs->stratum_session++;
     taskEXIT_CRITICAL(&gs->stratum_mux);
+}
+
+uint32_t stratum_watch_session(GlobalState *gs)
+{
+    if (!gs) {
+        return 0;
+    }
+    taskENTER_CRITICAL(&gs->stratum_mux);
+    uint32_t s = gs->stratum_session;
+    taskEXIT_CRITICAL(&gs->stratum_mux);
+    return s;
 }
 
 bool stratum_watch_should_reconnect(GlobalState *gs)
@@ -75,7 +82,7 @@ bool stratum_watch_should_reconnect(GlobalState *gs)
     taskENTER_CRITICAL(&gs->stratum_mux);
     bool requested = gs->stratum_reconnect_request;
     uint64_t last_rx = gs->stratum_last_rx_us;
-    uint32_t inflight = gs->stratum_inflight_submits;
+    uint64_t waiting_since = gs->stratum_unanswered_since_us;
     taskEXIT_CRITICAL(&gs->stratum_mux);
 
     if (requested) {
@@ -86,14 +93,14 @@ bool stratum_watch_should_reconnect(GlobalState *gs)
     }
 
     uint64_t now = (uint64_t)esp_timer_get_time();
-    uint64_t silent = (now > last_rx) ? (now - last_rx) : 0;
 
-    if (inflight > 0 && silent > STRATUM_INFLIGHT_SILENCE_US) {
-        ESP_LOGW(TAG, "No pool message for %llu ms with %u share(s) in flight",
-                 (unsigned long long)(silent / 1000ULL), (unsigned)inflight);
+    if (waiting_since != 0 && now > waiting_since && now - waiting_since > STRATUM_INFLIGHT_SILENCE_US) {
+        ESP_LOGW(TAG, "No pool message for %llu ms since a share was sent",
+                 (unsigned long long)((now - waiting_since) / 1000ULL));
         return true;
     }
-    if (inflight == 0 && silent > STRATUM_IDLE_SILENCE_US) {
+    uint64_t silent = (now > last_rx) ? (now - last_rx) : 0;
+    if (silent > STRATUM_IDLE_SILENCE_US) {
         ESP_LOGW(TAG, "No pool message for %llu ms (idle fallback)",
                  (unsigned long long)(silent / 1000ULL));
         return true;

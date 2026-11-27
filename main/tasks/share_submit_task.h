@@ -33,6 +33,7 @@ typedef struct share_submit_item
     uint64_t asic_timestamp_us;
     int retries_left;
     bool high_value;
+    uint32_t session;   // tune16: connection the share was made on (stratum_watch_session)
 } share_submit_item_t;
 
 void share_submit_init(void);

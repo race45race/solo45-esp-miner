@@ -259,9 +259,9 @@ static void stratum_v2_enqueue_job(GlobalState *GLOBAL_STATE, sv2_conn_t *conn,
         char jid[16];
         snprintf(jid, sizeof(jid), "%lu", (unsigned long) job_id);
         SYSTEM_flush_note_notify(jid, esp_timer_get_time());
-        if (SYSTEM_last_notify_new_block()) {
-            SYSTEM_clean_jobs_queue(GLOBAL_STATE);
-        } else if (GLOBAL_STATE->stratum_queue.count > 0) {
+        // New block: note_prev_hash already dropped the queue and invalidated
+        // the chip's jobs (no hashrate reset per block, as in tune15).
+        if (!SYSTEM_last_notify_new_block() && GLOBAL_STATE->stratum_queue.count > 0) {
             SYSTEM_clear_job_queue_only(GLOBAL_STATE);   // tune16: match V1 same-block path
         }
     }
@@ -297,9 +297,9 @@ static void stratum_v2_enqueue_ext_job(GlobalState *GLOBAL_STATE, sv2_conn_t *co
         char jid[16];
         snprintf(jid, sizeof(jid), "%lu", (unsigned long) job->job_id);
         SYSTEM_flush_note_notify(jid, esp_timer_get_time());
-        if (SYSTEM_last_notify_new_block()) {
-            SYSTEM_clean_jobs_queue(GLOBAL_STATE);
-        } else if (GLOBAL_STATE->stratum_queue.count > 0) {
+        // New block: note_prev_hash already dropped the queue and invalidated
+        // the chip's jobs (no hashrate reset per block, as in tune15).
+        if (!SYSTEM_last_notify_new_block() && GLOBAL_STATE->stratum_queue.count > 0) {
             SYSTEM_clear_job_queue_only(GLOBAL_STATE);   // tune16: match V1 same-block path
         }
     }

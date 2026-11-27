@@ -18,6 +18,7 @@
 #include "scoreboard.h"
 #include "self_test.h"
 #include "share_submit_task.h"
+#include "stratum_watch.h"
 #include <inttypes.h>
 
 static const char *TAG = "asic_result";
@@ -47,6 +48,7 @@ static share_submit_item_t *make_submit_item(GlobalState *GLOBAL_STATE, bm_job *
     }
     item->high_value = high;
     item->retries_left = high ? SHARE_SUBMIT_HIGH_RETRIES : SHARE_SUBMIT_NORMAL_RETRIES;
+    item->session = stratum_watch_session(GLOBAL_STATE);
 
     if (GLOBAL_STATE->stratum_protocol == STRATUM_PROTOCOL_V2) {
         item->is_sv2 = true;

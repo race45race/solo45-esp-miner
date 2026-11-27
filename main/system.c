@@ -449,23 +449,43 @@ void SYSTEM_clean_jobs_queue(GlobalState * GLOBAL_STATE)
 // Same-block clean jobs return early and do not touch the queue or valid_jobs.
 static bool s_prev_hash_changed = false;   // tune12: did the last notify start a new block?
 
+// tune16: the newest previous-block hash the pool has sent, in the form the
+// stratum task passes it (V1: hex string, SV2: 32 raw bytes). create_jobs_task
+// compares each job's own prev hash with it, so a job for an older block is
+// never sent to the chip. No counters: nothing can get out of step.
+static uint8_t s_last_prev[64];
+static size_t s_last_prev_len = 0;
+static portMUX_TYPE s_prev_mux = portMUX_INITIALIZER_UNLOCKED;
+
+bool SYSTEM_prev_hash_is_current(const void * prev_hash, size_t len)
+{
+    if (prev_hash == NULL || len == 0) {
+        return true;   // nothing to compare: do not hold work back
+    }
+    taskENTER_CRITICAL(&s_prev_mux);
+    bool current = s_last_prev_len == 0 ||
+                   (len == s_last_prev_len && memcmp(s_last_prev, prev_hash, len) == 0);
+    taskEXIT_CRITICAL(&s_prev_mux);
+    return current;
+}
+
 void SYSTEM_note_prev_hash(GlobalState * GLOBAL_STATE, const void * prev_hash, size_t len)
 {
     s_prev_hash_changed = false;
-    static uint8_t last[64];
-    static size_t last_len = 0;
 
-    if (prev_hash == NULL || len == 0 || len > sizeof(last)) {
+    if (prev_hash == NULL || len == 0 || len > sizeof(s_last_prev)) {
         return;
     }
-    if (len == last_len && memcmp(last, prev_hash, len) == 0) {
-        return; // same block
+    taskENTER_CRITICAL(&s_prev_mux);
+    bool same = len == s_last_prev_len && memcmp(s_last_prev, prev_hash, len) == 0;
+    bool first = s_last_prev_len == 0;
+    if (!same) {
+        memcpy(s_last_prev, prev_hash, len);
+        s_last_prev_len = len;
     }
-    bool first = last_len == 0;
-    memcpy(last, prev_hash, len);
-    last_len = len;
-    if (first) {
-        return; // nothing sent for an earlier block yet
+    taskEXIT_CRITICAL(&s_prev_mux);
+    if (same || first) {
+        return; // same block, or nothing sent for an earlier block yet
     }
     s_prev_hash_changed = true;
 
@@ -473,11 +493,9 @@ void SYSTEM_note_prev_hash(GlobalState * GLOBAL_STATE, const void * prev_hash, s
     for (int i = 0; i < MAX_ASIC_JOBS; i++) {
         GLOBAL_STATE->valid_jobs[i] = 0;
     }
-    GLOBAL_STATE->force_job_sends++;
     pthread_mutex_unlock(&GLOBAL_STATE->valid_jobs_lock);
     // Drop queued jobs for the old block so create_jobs_task picks up the new
-    // one next, even if the pool omitted clean_jobs. Do not reset hashrate
-    // here (SYSTEM_clean_jobs_queue still does that on a new-block clean).
+    // one next. Hashrate measurements are left alone (as in tune15).
     queue_clear(&GLOBAL_STATE->stratum_queue);
     ESP_LOGI(TAG, "New block: jobs for the previous block invalidated");
 }

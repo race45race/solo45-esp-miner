@@ -42,31 +42,39 @@ static void free_work_item(GlobalState *GLOBAL_STATE, void *work, stratum_protoc
     }
 }
 
-static bool consume_force_job_send(GlobalState *gs)
+// tune16: a work item's previous-block hash, in the same form the stratum task
+// gave SYSTEM_note_prev_hash (V1: hex string, SV2: 32 raw bytes).
+static const void *work_prev_hash(GlobalState *gs, void *work, stratum_protocol_t protocol, size_t *len)
 {
-    bool force = false;
-    pthread_mutex_lock(&gs->valid_jobs_lock);
-    if (gs->force_job_sends > 0) {
-        gs->force_job_sends--;
-        force = true;
+    *len = 0;
+    if (!work) return NULL;
+    if (protocol == STRATUM_PROTOCOL_V2) {
+        *len = 32;
+        if (stratum_v2_is_extended_channel(gs)) {
+            return ((sv2_ext_job_t *)work)->prev_hash;
+        }
+        return ((sv2_job_t *)work)->prev_hash;
     }
-    pthread_mutex_unlock(&gs->valid_jobs_lock);
-    return force;
+    const char *ph = ((mining_notify *)work)->prev_block_hash;
+    if (!ph) return NULL;
+    *len = strlen(ph);
+    return ph;
 }
 
-static bool new_block_pending(GlobalState *gs)
+// tune16: is this work for the newest block the pool has announced?
+static bool work_is_current(GlobalState *gs, void *work, stratum_protocol_t protocol)
 {
-    pthread_mutex_lock(&gs->valid_jobs_lock);
-    bool pending = gs->force_job_sends > 0;
-    pthread_mutex_unlock(&gs->valid_jobs_lock);
-    return pending;
+    size_t len;
+    const void *ph = work_prev_hash(gs, work, protocol, &len);
+    return SYSTEM_prev_hash_is_current(ph, len);
 }
 
-// If a new prevhash arrived while we were mid-construct, drop this job
-// instead of marking a stale job valid on the chip.
-static bool discard_if_stale_block(GlobalState *gs, bm_job *job)
+// If a newer block was announced while this job was being built, drop it
+// instead of marking a stale job valid on the chip. Compares the job's own
+// prev hash with the newest one, so the new block's job itself is never dropped.
+static bool discard_if_stale_block(const void *prev_hash, size_t len, bm_job *job)
 {
-    if (!new_block_pending(gs)) {
+    if (SYSTEM_prev_hash_is_current(prev_hash, len)) {
         return false;
     }
     ESP_LOGI(TAG, "Dropping in-flight job; a newer block arrived");
@@ -90,6 +98,8 @@ void create_jobs_task(void *pvParameters)
     stratum_protocol_t current_work_protocol = GLOBAL_STATE->stratum_protocol;
     uint64_t extranonce_2 = 0;
     int timeout_ms = ASIC_get_asic_job_frequency_ms(GLOBAL_STATE);
+    uint8_t sent_prev[65];        // tune16: prev hash of the last work given to the chip
+    size_t sent_prev_len = 0;
 
     ESP_LOGI(TAG, "ASIC Job Interval: %d ms", timeout_ms);
     ESP_LOGI(TAG, "ASIC Ready!");
@@ -183,11 +193,19 @@ void create_jobs_task(void *pvParameters)
             }
             // Send immediately on a new prevhash even if the pool omitted
             // clean_jobs, otherwise the chip keeps hashing already-invalidated
-            // work for up to the 500 ms BM1370 job interval. Same-block clean
-            // jobs still take the clean path (burst/flush-mode copies).
-            bool force = consume_force_job_send(GLOBAL_STATE);
-            if (!clean && !force) {
+            // work for up to the 500 ms BM1370 job interval. "New block" = this
+            // job's prev hash differs from the one we last gave the chip.
+            // Same-block clean jobs still take the clean path (burst copies).
+            size_t ph_len;
+            const void *ph = work_prev_hash(GLOBAL_STATE, current_work, current_work_protocol, &ph_len);
+            bool new_block = ph && ph_len <= sizeof(sent_prev) &&
+                             (ph_len != sent_prev_len || memcmp(sent_prev, ph, ph_len) != 0);
+            if (!clean && !new_block) {
                 continue;
+            }
+            if (ph && ph_len <= sizeof(sent_prev)) {
+                memcpy(sent_prev, ph, ph_len);
+                sent_prev_len = ph_len;
             }
             burst = clean;
         } else {
@@ -195,9 +213,10 @@ void create_jobs_task(void *pvParameters)
                 vTaskDelay(100 / portTICK_PERIOD_MS);
                 continue;
             }
-            // A new block was signalled but we don't have the new job yet —
-            // don't keep rolling extranonce on the stale template.
-            if (new_block_pending(GLOBAL_STATE)) {
+            // A newer block was announced but its job isn't here yet: don't
+            // keep rolling extranonce on the old block's template. The new job
+            // is queued right after the announcement, so this is a short wait.
+            if (!work_is_current(GLOBAL_STATE, current_work, current_work_protocol)) {
                 timeout_ms = 20;
                 continue;
             }
@@ -285,7 +304,7 @@ static void generate_work(GlobalState *GLOBAL_STATE, mining_notify *notification
         return;
     }
 
-    if (discard_if_stale_block(GLOBAL_STATE, next_job)) {
+    if (discard_if_stale_block(notification->prev_block_hash, notification->prev_block_hash ? strlen(notification->prev_block_hash) : 0, next_job)) {
         return;
     }
 
@@ -364,7 +383,7 @@ static void generate_work_sv2(GlobalState *GLOBAL_STATE, sv2_job_t *sv2_job, dou
         return;
     }
 
-    if (discard_if_stale_block(GLOBAL_STATE, next_job)) {
+    if (discard_if_stale_block(sv2_job->prev_hash, 32, next_job)) {
         return;
     }
 
@@ -474,7 +493,7 @@ static void generate_work_sv2_ext(GlobalState *GLOBAL_STATE, sv2_ext_job_t *ext_
         return;
     }
 
-    if (discard_if_stale_block(GLOBAL_STATE, next_job)) {
+    if (discard_if_stale_block(ext_job->prev_hash, 32, next_job)) {
         return;
     }
 

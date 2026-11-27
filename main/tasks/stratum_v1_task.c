@@ -420,11 +420,11 @@ void stratum_v1_task(void *pvParameters)
                             }
                             if (stratum_api_v1_message.mining_notification->clean_jobs) {
                                 SYSTEM_flush_note_notify(stratum_api_v1_message.mining_notification->job_id, receive_time_us);
-                                // Always reset hashrate on a new-block clean, even if
-                                // note_prev_hash already dropped the software queue.
-                                if (SYSTEM_last_notify_new_block()) {
-                                    SYSTEM_clean_jobs_queue(GLOBAL_STATE);
-                                } else if (GLOBAL_STATE->stratum_queue.count > 0) {
+                                // A new block: note_prev_hash already dropped the queue
+                                // and invalidated the chip's jobs. Like tune15, don't
+                                // reset hashrate measurements on every block (that
+                                // reset is meant for reconnects).
+                                if (!SYSTEM_last_notify_new_block() && GLOBAL_STATE->stratum_queue.count > 0) {
                                     SYSTEM_clear_job_queue_only(GLOBAL_STATE);   // tune12c: keep chip jobs valid
                                 }
                             }

@@ -179,9 +179,18 @@ static share_submit_item_t *dequeue_item(void)
     return item;
 }
 
+#define SUBMIT_STALE_SESSION (-1000)   // tune16: share belongs to an earlier connection
+
 static int submit_item(GlobalState *gs, share_submit_item_t *item)
 {
-    if (gs->stratum_protocol == STRATUM_PROTOCOL_V2 || item->is_sv2) {
+    // tune16: a share is only valid on the connection it was made on (job ids,
+    // extranonce and SV2 channel are per connection), and only in its own
+    // protocol. Never re-send it on a later connection or the other protocol.
+    bool now_sv2 = gs->stratum_protocol == STRATUM_PROTOCOL_V2;
+    if (item->session != stratum_watch_session(gs) || item->is_sv2 != now_sv2) {
+        return SUBMIT_STALE_SESSION;
+    }
+    if (item->is_sv2) {
         int ret;
         uint32_t sv2_job_id = item->jobid ? (uint32_t)strtoul(item->jobid, NULL, 10) : 0;
         if (item->is_sv2_extended) {
@@ -254,12 +263,39 @@ void share_submit_task(void *pvParameters)
             continue;
         }
 
+        if (ret == SUBMIT_STALE_SESSION) {
+            if (item->high_value) {
+                ESP_LOGE(TAG, "HIGH-VALUE share (diff %.1f) lost: its connection was replaced before it could be sent",
+                         item->nonce_diff);
+            } else {
+                ESP_LOGW(TAG, "Dropping share from an earlier connection (diff %.1f)", item->nonce_diff);
+            }
+            share_submit_free_item(item);
+            continue;
+        }
+
         ESP_LOGW(TAG, "Unable to write share to socket (ret: %d, errno %d: %s)",
                  ret, errno, strerror(errno));
-        stratum_watch_request_reconnect(gs, "share submit failed");
 
+        if (item->is_sv2) {
+            // SV2 frames are encrypted with a running nonce: after a failed
+            // write the stream can't be resumed, so reconnect now. The share
+            // can't be sent on the new channel.
+            if (item->high_value) {
+                ESP_LOGE(TAG, "HIGH-VALUE share (diff %.1f) lost: SV2 send failed", item->nonce_diff);
+            }
+            stratum_watch_request_reconnect(gs, "SV2 share submit failed");
+            share_submit_free_item(item);
+            continue;
+        }
+
+        // V1: retry on the SAME connection first (a new connection would reject
+        // the old job id). Reconnect only once this share's retries are used up.
         int delay_ms = item->high_value ? SHARE_SUBMIT_HIGH_RETRY_DELAY_MS : SHARE_SUBMIT_RETRY_DELAY_MS;
         vTaskDelay(delay_ms / portTICK_PERIOD_MS);
+        if (item->retries_left <= 1) {
+            stratum_watch_request_reconnect(gs, "share submit failed after retries");
+        }
         retry_or_drop(gs, item, "send failed");
     }
 }
