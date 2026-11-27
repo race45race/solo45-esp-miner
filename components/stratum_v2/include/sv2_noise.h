@@ -35,4 +35,9 @@ int sv2_noise_recv(sv2_noise_ctx_t *ctx, esp_transport_handle_t transport,
                    uint8_t hdr_out[6], uint8_t *payload_out,
                    int max_payload_len, int *payload_len_out);
 
+// Optional abort hook, checked on each 5 s read slice during sv2_noise_recv.
+// Used by the stratum watchdog so a failed submit can reconnect without
+// waiting out the full 3-minute recv timeout.
+void sv2_noise_set_recv_abort(bool (*should_abort)(void *ctx), void *ctx);
+
 #endif /* SV2_NOISE_H */

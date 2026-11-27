@@ -1,4 +1,5 @@
 #include "sv2_noise.h"
+#include <stdbool.h>
 #include "sv2_protocol.h"
 #include "utils.h"
 
@@ -42,14 +43,52 @@ struct sv2_noise_ctx {
 
 // --- Transport helpers ---
 
+static bool (*s_recv_abort)(void *) = NULL;
+static void *s_recv_abort_ctx = NULL;
+
+void sv2_noise_set_recv_abort(bool (*should_abort)(void *ctx), void *ctx)
+{
+    s_recv_abort = should_abort;
+    s_recv_abort_ctx = ctx;
+}
+
 static int noise_recv_exact(esp_transport_handle_t transport, uint8_t *buf, int len, int timeout_ms)
 {
     int received = 0;
+    int64_t start = esp_timer_get_time();
+    int64_t budget_us = (int64_t)timeout_ms * 1000;
+
     while (received < len) {
-        int r = esp_transport_read(transport, (char *)buf + received, len - received, timeout_ms);
-        if (r <= 0) {
+        if (s_recv_abort && s_recv_abort(s_recv_abort_ctx)) {
+            ESP_LOGE(TAG, "recv aborted by stratum watchdog");
+            return -1;
+        }
+
+        int64_t elapsed = esp_timer_get_time() - start;
+        if (timeout_ms > 0 && elapsed >= budget_us) {
+            ESP_LOGE(TAG, "recv timeout after %d ms (got %d/%d)", timeout_ms, received, len);
+            return -1;
+        }
+
+        int slice = TRANSPORT_TIMEOUT_MS;
+        if (timeout_ms > 0) {
+            int remaining = (int)((budget_us - elapsed) / 1000);
+            if (remaining <= 0) {
+                ESP_LOGE(TAG, "recv timeout after %d ms (got %d/%d)", timeout_ms, received, len);
+                return -1;
+            }
+            if (remaining < slice) {
+                slice = remaining;
+            }
+        }
+
+        int r = esp_transport_read(transport, (char *)buf + received, len - received, slice);
+        if (r < 0) {
             ESP_LOGE(TAG, "recv failed: r=%d", r);
             return -1;
+        }
+        if (r == 0) {
+            continue;
         }
         received += r;
     }

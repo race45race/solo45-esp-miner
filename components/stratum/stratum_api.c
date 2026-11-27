@@ -154,7 +154,17 @@ static void realloc_json_buffer(size_t len)
     json_rpc_buffer_size = new;
 }
 
-char * STRATUM_V1_receive_jsonrpc_line(esp_transport_handle_t transport)
+static void receive_jsonrpc_abort_cleanup(void)
+{
+    if (json_rpc_buffer) {
+        free(json_rpc_buffer);
+        json_rpc_buffer = NULL;
+    }
+}
+
+char * STRATUM_V1_receive_jsonrpc_line_watch(esp_transport_handle_t transport,
+                                             stratum_should_abort_fn should_abort,
+                                             void *ctx)
 {
     if (json_rpc_buffer == NULL) {
         STRATUM_V1_initialize_buffer();
@@ -164,6 +174,11 @@ char * STRATUM_V1_receive_jsonrpc_line(esp_transport_handle_t transport)
     int nbytes;
 
     while (!strstr(json_rpc_buffer, "\n")) {
+        if (should_abort && should_abort(ctx)) {
+            ESP_LOGE(TAG, "Receive aborted by stratum watchdog");
+            receive_jsonrpc_abort_cleanup();
+            return NULL;
+        }
         memset(recv_buffer, 0, BUFFER_SIZE);
         nbytes = esp_transport_read(transport, recv_buffer, BUFFER_SIZE - 1, TRANSPORT_TIMEOUT_MS);
         if (nbytes < 0) {
@@ -210,6 +225,11 @@ char * STRATUM_V1_receive_jsonrpc_line(esp_transport_handle_t transport)
         }
     }
     return line;
+}
+
+char * STRATUM_V1_receive_jsonrpc_line(esp_transport_handle_t transport)
+{
+    return STRATUM_V1_receive_jsonrpc_line_watch(transport, NULL, NULL);
 }
 
 void STRATUM_V1_reset_message(StratumApiV1Message *message)

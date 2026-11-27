@@ -19,6 +19,7 @@
 #include <esp_heap_caps.h>
 #include "esp_transport_ssl.h"
 #include "freertos/task.h"
+#include "stratum_watch.h"
 
 #define MAX_RETRY_ATTEMPTS 3
 #define MAX_CRITICAL_RETRY_ATTEMPTS 5
@@ -86,6 +87,11 @@ static int stratum_get_next_uid(GlobalState * GLOBAL_STATE)
     return uid;
 }
 
+
+static bool v1_recv_should_abort(void *ctx)
+{
+    return stratum_watch_should_reconnect((GlobalState *)ctx);
+}
 
 static void stratum_v1_reset_uid(GlobalState *GLOBAL_STATE)
 {
@@ -306,6 +312,7 @@ void stratum_v1_task(void *pvParameters)
         }
 
         stratum_socket_set_options(GLOBAL_STATE->transport);
+        stratum_watch_on_connect(GLOBAL_STATE);
 
         const char *protocol = (conn_info.addr_family == AF_INET6) ? "IPv6" : "IPv4";
         const char *tls_status;
@@ -349,7 +356,16 @@ void stratum_v1_task(void *pvParameters)
                 vTaskDelete(NULL);
             }
 
-            char *line = STRATUM_V1_receive_jsonrpc_line(GLOBAL_STATE->transport);
+            if (stratum_watch_should_reconnect(GLOBAL_STATE)) {
+                ESP_LOGE(TAG, "Stratum watchdog triggered, reconnecting...");
+                retry_attempts++;
+                stratum_v1_close_connection(GLOBAL_STATE);
+                break;
+            }
+
+            char *line = STRATUM_V1_receive_jsonrpc_line_watch(GLOBAL_STATE->transport,
+                                                              v1_recv_should_abort,
+                                                              GLOBAL_STATE);
             if (!line) {
                 ESP_LOGE(TAG, "Failed to receive JSON-RPC line, reconnecting...");
                 retry_attempts++;
@@ -366,6 +382,7 @@ void stratum_v1_task(void *pvParameters)
             }
 
             int64_t receive_time_us = esp_timer_get_time();
+            stratum_watch_note_rx(GLOBAL_STATE);
 
             bool reconnect_requested = false;
             if (!STRATUM_V1_parse(&stratum_api_v1_message, line)) {
@@ -403,13 +420,12 @@ void stratum_v1_task(void *pvParameters)
                             }
                             if (stratum_api_v1_message.mining_notification->clean_jobs) {
                                 SYSTEM_flush_note_notify(stratum_api_v1_message.mining_notification->job_id, receive_time_us);
-                            }
-                            if (stratum_api_v1_message.mining_notification->clean_jobs &&
-                                (GLOBAL_STATE->stratum_queue.count > 0)) {
+                                // Always reset hashrate on a new-block clean, even if
+                                // note_prev_hash already dropped the software queue.
                                 if (SYSTEM_last_notify_new_block()) {
                                     SYSTEM_clean_jobs_queue(GLOBAL_STATE);
-                                } else {
-                                    SYSTEM_clear_job_queue_only(GLOBAL_STATE);   // tune12c
+                                } else if (GLOBAL_STATE->stratum_queue.count > 0) {
+                                    SYSTEM_clear_job_queue_only(GLOBAL_STATE);   // tune12c: keep chip jobs valid
                                 }
                             }
                             if (GLOBAL_STATE->stratum_queue.count == QUEUE_SIZE) {
@@ -485,6 +501,7 @@ void stratum_v1_task(void *pvParameters)
                     {
                         float response_time_ms = STRATUM_V1_get_response_time_ms(stratum_api_v1_message.message_id, receive_time_us);
                         if (response_time_ms >= 0) {
+                            stratum_watch_note_submit_resolved(GLOBAL_STATE);
                             if (stratum_api_v1_message.response_success) {
                                 ESP_LOGI(TAG, "message result accepted");
                                 ESP_LOGI(TAG, "Stratum response time: %.1f ms", response_time_ms);

@@ -85,6 +85,15 @@ void STRATUM_V1_initialize_buffer(void);
 
 char *STRATUM_V1_receive_jsonrpc_line(esp_transport_handle_t transport);
 
+// Like STRATUM_V1_receive_jsonrpc_line, but should_abort(ctx) is checked on
+// every read timeout (nbytes == 0). Return NULL if it returns true, so a
+// submit-failed / in-flight-silence watchdog can reconnect without waiting
+// forever in the 5 s read loop.
+typedef bool (*stratum_should_abort_fn)(void *ctx);
+char *STRATUM_V1_receive_jsonrpc_line_watch(esp_transport_handle_t transport,
+                                            stratum_should_abort_fn should_abort,
+                                            void *ctx);
+
 int STRATUM_V1_subscribe(esp_transport_handle_t transport, int send_uid, const char * model);
 
 bool STRATUM_V1_parse(StratumApiV1Message *message, const char *stratum_json);

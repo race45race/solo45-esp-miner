@@ -43,6 +43,7 @@ SRCS
     "./tasks/protocol_coordinator.c"
     "./tasks/create_jobs_task.c"
     "./tasks/asic_result_task.c"
+    "./tasks/stratum_watch.c"
     "./tasks/power_management_task.c"
     "./tasks/statistics_task.c"
     "./tasks/scoreboard.c"

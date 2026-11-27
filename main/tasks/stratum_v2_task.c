@@ -6,6 +6,8 @@
 #include "system.h"
 #include "global_state.h"
 #include "stratum_v2_task.h"
+#include "stratum_watch.h"
+#include <stdio.h>
 #include "stratum_socket.h"
 #include "protocol_coordinator.h"
 #include "connect.h"
@@ -157,6 +159,11 @@ static void stratum_v2_track_submit(GlobalState *GLOBAL_STATE, uint32_t sequence
     stratum_v2_update_pending_shares(GLOBAL_STATE);
 }
 
+static bool v2_recv_should_abort(void *ctx)
+{
+    return stratum_watch_should_reconnect((GlobalState *)ctx);
+}
+
 int stratum_v2_submit_share(GlobalState *GLOBAL_STATE, uint32_t job_id, uint32_t nonce,
                             uint32_t ntime, uint32_t version)
 {
@@ -175,7 +182,11 @@ int stratum_v2_submit_share(GlobalState *GLOBAL_STATE, uint32_t job_id, uint32_t
     if (len < 0) return -1;
 
     stratum_v2_track_submit(GLOBAL_STATE, sequence_number);
-    return sv2_noise_send(GLOBAL_STATE->sv2_noise_ctx, GLOBAL_STATE->transport, buf, len);
+    int ret = sv2_noise_send(GLOBAL_STATE->sv2_noise_ctx, GLOBAL_STATE->transport, buf, len);
+    if (ret == 0) {
+        stratum_watch_note_submit_sent(GLOBAL_STATE);
+    }
+    return ret;
 }
 
 int stratum_v2_submit_share_extended(GlobalState *GLOBAL_STATE, uint32_t job_id,
@@ -198,7 +209,11 @@ int stratum_v2_submit_share_extended(GlobalState *GLOBAL_STATE, uint32_t job_id,
     if (len < 0) return -1;
 
     stratum_v2_track_submit(GLOBAL_STATE, sequence_number);
-    return sv2_noise_send(GLOBAL_STATE->sv2_noise_ctx, GLOBAL_STATE->transport, buf, len);
+    int ret = sv2_noise_send(GLOBAL_STATE->sv2_noise_ctx, GLOBAL_STATE->transport, buf, len);
+    if (ret == 0) {
+        stratum_watch_note_submit_sent(GLOBAL_STATE);
+    }
+    return ret;
 }
 
 bool stratum_v2_is_extended_channel(GlobalState *GLOBAL_STATE)
@@ -240,8 +255,15 @@ static void stratum_v2_enqueue_job(GlobalState *GLOBAL_STATE, sv2_conn_t *conn,
     SYSTEM_notify_new_ntime(GLOBAL_STATE, ntime);
 
     SYSTEM_note_prev_hash(GLOBAL_STATE, prev_hash, 32);
-    if (clean_jobs && (GLOBAL_STATE->stratum_queue.count > 0)) {
-        SYSTEM_clean_jobs_queue(GLOBAL_STATE);
+    if (clean_jobs) {
+        char jid[16];
+        snprintf(jid, sizeof(jid), "%lu", (unsigned long) job_id);
+        SYSTEM_flush_note_notify(jid, esp_timer_get_time());
+        if (SYSTEM_last_notify_new_block()) {
+            SYSTEM_clean_jobs_queue(GLOBAL_STATE);
+        } else if (GLOBAL_STATE->stratum_queue.count > 0) {
+            SYSTEM_clear_job_queue_only(GLOBAL_STATE);   // tune16: match V1 same-block path
+        }
     }
 
     if (GLOBAL_STATE->stratum_queue.count == QUEUE_SIZE) {
@@ -271,8 +293,15 @@ static void stratum_v2_enqueue_ext_job(GlobalState *GLOBAL_STATE, sv2_conn_t *co
     SYSTEM_notify_new_ntime(GLOBAL_STATE, job->ntime);
 
     SYSTEM_note_prev_hash(GLOBAL_STATE, job->prev_hash, 32);
-    if (job->clean_jobs && (GLOBAL_STATE->stratum_queue.count > 0)) {
-        SYSTEM_clean_jobs_queue(GLOBAL_STATE);
+    if (job->clean_jobs) {
+        char jid[16];
+        snprintf(jid, sizeof(jid), "%lu", (unsigned long) job->job_id);
+        SYSTEM_flush_note_notify(jid, esp_timer_get_time());
+        if (SYSTEM_last_notify_new_block()) {
+            SYSTEM_clean_jobs_queue(GLOBAL_STATE);
+        } else if (GLOBAL_STATE->stratum_queue.count > 0) {
+            SYSTEM_clear_job_queue_only(GLOBAL_STATE);   // tune16: match V1 same-block path
+        }
     }
 
     if (GLOBAL_STATE->stratum_queue.count == QUEUE_SIZE) {
@@ -983,6 +1012,8 @@ void stratum_v2_task(void *pvParameters)
 
         // Connection successful, reset retry counter
         retry_attempts = 0;
+        stratum_watch_on_connect(GLOBAL_STATE);
+        sv2_noise_set_recv_abort(v2_recv_should_abort, GLOBAL_STATE);
         // Tell the coordinator so it clears its failure counter and pools_unavailable.
         protocol_coordinator_notify_success();
 
@@ -998,9 +1029,11 @@ void stratum_v2_task(void *pvParameters)
                                SV2_MAX_FRAME_SIZE, &payload_len) != 0) {
                 ESP_LOGE(TAG, "Failed to receive frame, reconnecting...");
                 retry_attempts++;
+                sv2_noise_set_recv_abort(NULL, NULL);
                 stratum_v2_close_connection(GLOBAL_STATE);
                 break;
             }
+            stratum_watch_note_rx(GLOBAL_STATE);
 
             sv2_parse_frame_header(hdr_buf, &hdr);
 
@@ -1041,6 +1074,7 @@ void stratum_v2_task(void *pvParameters)
                         }
                         for (uint32_t i = 0; i < accepted_count; i++) {
                             SYSTEM_notify_accepted_share(GLOBAL_STATE);
+                            stratum_watch_note_submit_resolved(GLOBAL_STATE);
                         }
                         uint32_t resolved = last_sequence_number + 1;  // 0-based seq -> count
                         if (resolved > conn->resolved_shares) {
@@ -1059,6 +1093,7 @@ void stratum_v2_task(void *pvParameters)
                                                       error_code, sizeof(error_code)) == 0) {
                         ESP_LOGW(TAG, "Share rejected: %s", error_code);
                         SYSTEM_notify_rejected_share(GLOBAL_STATE, error_code);
+                        stratum_watch_note_submit_resolved(GLOBAL_STATE);
                         uint32_t resolved = seq_num + 1;
                         if (resolved > conn->resolved_shares) {
                             conn->resolved_shares = resolved;
