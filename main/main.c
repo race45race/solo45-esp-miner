@@ -11,6 +11,7 @@
 #include "hashrate_monitor_task.h"
 #include "fan_controller_task.h"
 #include "autotune_task.h"
+#include "share_submit_task.h"
 #include "statistics_task.h"
 #include "global_state.h"
 #include "system.h"
@@ -234,6 +235,12 @@ void app_main(void)
             }
             if (xTaskCreate(ASIC_result_task, "asic result", 8192, (void *) &GLOBAL_STATE, 15, NULL) != pdPASS) {
                 ESP_LOGE(TAG, "Error creating asic result task");
+            }
+            // Dedicated submit task so a blocking/failed pool write cannot stall
+            // UART nonce reads. Stack in internal RAM; no flash operations.
+            share_submit_init();
+            if (xTaskCreate(share_submit_task, "share submit", 8192, (void *) &GLOBAL_STATE, 12, NULL) != pdPASS) {
+                ESP_LOGE(TAG, "Error creating share submit task");
             }
 
             if (xTaskCreateWithCaps(hashrate_monitor_task, "hashrate monitor", 8192, (void *) &GLOBAL_STATE, 5, NULL, MALLOC_CAP_SPIRAM) != pdPASS) {

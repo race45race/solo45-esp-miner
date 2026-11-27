@@ -17,8 +17,65 @@
 #include "freertos/task.h"
 #include "scoreboard.h"
 #include "self_test.h"
+#include "share_submit_task.h"
+#include <inttypes.h>
 
 static const char *TAG = "asic_result";
+
+static share_submit_item_t *make_submit_item(GlobalState *GLOBAL_STATE, bm_job *active_job,
+                                             task_result *asic_result, double nonce_diff,
+                                             uint32_t version_bits)
+{
+    share_submit_item_t *item = calloc(1, sizeof(*item));
+    if (!item) {
+        return NULL;
+    }
+
+    item->nonce_diff = nonce_diff;
+    item->network_diff = GLOBAL_STATE->network_nonce_diff;
+    item->asic_timestamp_us = asic_result->timestamp_us;
+    item->ntime = active_job->ntime;
+    item->nonce = asic_result->nonce;
+    item->version_bits = version_bits;
+    item->rolled_version = asic_result->rolled_version;
+    item->jobid = active_job->jobid ? strdup(active_job->jobid) : strdup("");
+    item->extranonce2 = active_job->extranonce2 ? strdup(active_job->extranonce2) : strdup("");
+
+    bool high = (item->network_diff > 0 && nonce_diff >= (double)item->network_diff);
+    if (!high && active_job->pool_diff > 0 && nonce_diff >= active_job->pool_diff * SHARE_SUBMIT_HIGH_DIFF_MULTIPLIER) {
+        high = true;
+    }
+    item->high_value = high;
+    item->retries_left = high ? SHARE_SUBMIT_HIGH_RETRIES : SHARE_SUBMIT_NORMAL_RETRIES;
+
+    if (GLOBAL_STATE->stratum_protocol == STRATUM_PROTOCOL_V2) {
+        item->is_sv2 = true;
+        item->is_sv2_extended = stratum_v2_is_extended_channel(GLOBAL_STATE);
+        if (item->is_sv2_extended) {
+            sv2_conn_t *conn = GLOBAL_STATE->sv2_conn;
+            item->en2_len = conn ? conn->extranonce_size : 0;
+            if (item->en2_len > sizeof(item->extranonce_bin)) {
+                item->en2_len = sizeof(item->extranonce_bin);
+            }
+            if (item->en2_len > 0 && item->extranonce2) {
+                hex2bin(item->extranonce2, item->extranonce_bin, item->en2_len);
+            }
+        }
+    } else {
+        uint16_t active_idx = GLOBAL_STATE->SYSTEM_MODULE.is_using_fallback
+                                  ? GLOBAL_STATE->SYSTEM_MODULE.secondary_pool_index
+                                  : GLOBAL_STATE->SYSTEM_MODULE.primary_pool_index;
+        char *user = GLOBAL_STATE->SYSTEM_MODULE.pools[active_idx].user;
+        item->user = user ? strdup(user) : strdup("");
+    }
+
+    if (!item->jobid || !item->extranonce2 ||
+        (GLOBAL_STATE->stratum_protocol != STRATUM_PROTOCOL_V2 && !item->user)) {
+        share_submit_free_item(item);
+        return NULL;
+    }
+    return item;
+}
 
 void ASIC_result_task(void *pvParameters)
 {
@@ -50,17 +107,22 @@ void ASIC_result_task(void *pvParameters)
 
         // Snapshot the job while holding the lock. The shared slot
         // (ASIC_TASK_MODULE.active_jobs[job_id]) can be freed and reused by
-        // BM1370_send_work() while we run the (potentially multi-second, blocking)
-        // share submit below; keeping a pointer into it is a use-after-free. The
-        // bm_job body is inline and safe to copy by value — deep-copy the two
-        // heap-owned strings so the snapshot stays valid after we unlock.
+        // BM1370_send_work() after we unlock; keeping a pointer into it is a
+        // use-after-free. The bm_job body is inline and safe to copy by value —
+        // deep-copy the two heap-owned strings so the snapshot stays valid.
+        // Share submits are queued to share_submit_task and no longer block here.
         pthread_mutex_lock(&GLOBAL_STATE->valid_jobs_lock);
         bool valid = (GLOBAL_STATE->valid_jobs[job_id] != 0) &&
                      (GLOBAL_STATE->ASIC_TASK_MODULE.active_jobs[job_id] != NULL);
         if (!valid)
         {
             pthread_mutex_unlock(&GLOBAL_STATE->valid_jobs_lock);
-            ESP_LOGW(TAG, "Invalid job nonce found, 0x%02X", job_id);
+            // Race: process_work saw the job as valid, then it was invalidated.
+            // Count it so droppedBetween stays accurate.
+            uint32_t dropped = ++g_solo45_dropped_nonces;
+            if ((dropped & 63) == 1) {
+                ESP_LOGW(TAG, "Invalid job nonce found, 0x%02X (%lu dropped so far)", job_id, (unsigned long) dropped);
+            }
             continue;
         }
         bm_job active_job_snapshot = *GLOBAL_STATE->ASIC_TASK_MODULE.active_jobs[job_id];
@@ -82,68 +144,12 @@ void ASIC_result_task(void *pvParameters)
         uint32_t version_bits = asic_result->rolled_version ^ active_job->version;
         if (nonce_diff >= active_job->pool_diff)
         {
-            if (GLOBAL_STATE->stratum_protocol == STRATUM_PROTOCOL_V2) {
-                // SV2: submit with binary protocol
-                int ret;
-                uint32_t sv2_job_id = (uint32_t)strtoul(active_job->jobid, NULL, 10);
-
-                if (stratum_v2_is_extended_channel(GLOBAL_STATE)) {
-                    sv2_conn_t *conn = GLOBAL_STATE->sv2_conn;
-                    // SV2 spec: extranonce_size is the miner's rollable portion.
-                    // The pool prepends its extranonce_prefix separately.
-                    uint8_t en2_len = conn->extranonce_size;
-                    uint8_t extranonce_2[32];
-                    hex2bin(active_job->extranonce2, extranonce_2, en2_len);
-                    ret = stratum_v2_submit_share_extended(GLOBAL_STATE, sv2_job_id,
-                                                           asic_result->nonce,
-                                                           active_job->ntime,
-                                                           asic_result->rolled_version,
-                                                           extranonce_2, en2_len);
-                } else {
-                    ret = stratum_v2_submit_share(GLOBAL_STATE, sv2_job_id,
-                                                   asic_result->nonce,
-                                                   active_job->ntime,
-                                                   asic_result->rolled_version);
-                }
-
-                if (ret < 0) {
-                    ESP_LOGW(TAG, "Failed to submit SV2 share (ret=%d, errno=%d: %s)",
-                             ret, errno, strerror(errno));
-                }
-            } else {
-                // V1: submit with JSON-RPC
-                uint16_t active_idx = GLOBAL_STATE->SYSTEM_MODULE.is_using_fallback ? GLOBAL_STATE->SYSTEM_MODULE.secondary_pool_index : GLOBAL_STATE->SYSTEM_MODULE.primary_pool_index;
-                char * user = GLOBAL_STATE->SYSTEM_MODULE.pools[active_idx].user;
-
-                taskENTER_CRITICAL(&GLOBAL_STATE->stratum_mux);
-                esp_transport_handle_t transport = GLOBAL_STATE->transport;
-                int uid = GLOBAL_STATE->send_uid++;
-                taskEXIT_CRITICAL(&GLOBAL_STATE->stratum_mux);
-
-                if (transport == NULL) {
-                    ESP_LOGW(TAG, "No stratum connection, dropping share (job 0x%02X)", job_id);
-                } else {
-                    uint64_t sent_time_us = 0;
-                    int ret = STRATUM_V1_submit_share(
-                        transport,
-                        uid,
-                        user,
-                        active_job->jobid,
-                        active_job->extranonce2,
-                        active_job->ntime,
-                        asic_result->nonce,
-                        version_bits,
-                        &sent_time_us);
-
-                    if (ret < 0) {
-                        ESP_LOGW(TAG, "Unable to write share to socket (ret: %d, errno %d: %s)", ret, errno, strerror(errno));
-                        // stratum_task recv loop will detect a broken connection on its next read and handle reconnection
-                    }
-
-                    float process_time = (sent_time_us - asic_result->timestamp_us) / 1000.0f;
-                    GLOBAL_STATE->SYSTEM_MODULE.process_time = process_time;
-                    ESP_LOGI(TAG, "Processing time: %0.1f ms", process_time);
-                }
+            share_submit_item_t *item = make_submit_item(GLOBAL_STATE, active_job, asic_result,
+                                                         nonce_diff, version_bits);
+            if (!item) {
+                ESP_LOGE(TAG, "Failed to allocate share submit item (job 0x%02X)", job_id);
+            } else if (!share_submit_offer(item)) {
+                share_submit_free_item(item);
             }
         }
 
