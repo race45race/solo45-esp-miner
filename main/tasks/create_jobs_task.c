@@ -388,6 +388,7 @@ static void generate_work_sv2(GlobalState *GLOBAL_STATE, sv2_job_t *sv2_job, dou
     }
 
     ASIC_send_work(GLOBAL_STATE, next_job);
+    SYSTEM_flush_note_sent(jobid_str);   // tune17b: SV2 flush timing T1 (was V1 only)
 }
 
 // Extended channel work generation: compute coinbase hash from prefix+extranonce+suffix,
@@ -498,4 +499,5 @@ static void generate_work_sv2_ext(GlobalState *GLOBAL_STATE, sv2_ext_job_t *ext_
     }
 
     ASIC_send_work(GLOBAL_STATE, next_job);
+    SYSTEM_flush_note_sent(jobid_str);   // tune17b: SV2 flush timing T1 (was V1 only)
 }
