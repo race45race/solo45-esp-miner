@@ -38,6 +38,7 @@
 #include "asic.h"
 #include "esp_system.h"
 #include "nvs.h"
+#include "autotune_rank.h"   // tune18
 
 static const char * TAG = "autotune";
 
@@ -407,8 +408,8 @@ static trial_result_t trial(float mhz, uint16_t mv, int measure_s, float max_w, 
     out->fan = sum_f / n;
     out->jth = out->ghs > 0 ? out->watts / (out->ghs / 1000.0f) : 0;
 
-    ESP_LOGI(TAG, "%.0f MHz %u mV: %.0f GH/s (exp %.0f), %.2f%% err, %.1f W, %.1f J/TH, chip %.1f, VR %.1f, fan %.0f%%",
-             mhz, mv, out->ghs, exp_ghs, out->err, out->watts, out->jth, out->chip, out->vr, out->fan);
+    ESP_LOGI(TAG, "%.0f MHz %u mV: %.0f GH/s (exp %.0f, good %.0f), %.2f%% err, %.1f W, %.1f J/TH, chip %.1f, VR %.1f, fan %.0f%%",
+             mhz, mv, out->ghs, exp_ghs, solo45_good_ghs(out->ghs, out->err), out->err, out->watts, out->jth, out->chip, out->vr, out->fan);
 
     if (out->watts > max_w) return TRIAL_POWER;
     if ((out->fan >= FAN_FULL && out->chip > target + HOT_MARGIN_C) || out->vr > VR_LIMIT_C) return TRIAL_HOT;
@@ -594,8 +595,7 @@ static void run(uint16_t mode)
             tune_point_t * q = &S.points[i];
             if (bi < 0) { bi = i; continue; }
             tune_point_t * b = &S.points[bi];
-            if (mode == 1 ? (q->ghs > b->ghs * 1.005f || (q->ghs >= b->ghs * 0.995f && q->watts < b->watts))
-                          : (q->jth < b->jth)) {
+            if (solo45_tune_better(mode, q->ghs, q->err, q->watts, b->ghs, b->err, b->watts)) {   // tune18
                 bi = i;
             }
         }
@@ -650,8 +650,7 @@ static void run(uint16_t mode)
             if (m > max_mv || q->watts * scale > max_w) continue;
             if (best < 0) { best = i; continue; }
             tune_point_t * b = &S.points[best];
-            if (mode == 1 ? (q->ghs > b->ghs * 1.005f || (q->ghs >= b->ghs * 0.995f && q->watts < b->watts))
-                          : (q->jth < b->jth)) {
+            if (solo45_tune_better(mode, q->ghs, q->err, q->watts, b->ghs, b->err, b->watts)) {   // tune18
                 best = i;
             }
         }
