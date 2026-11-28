@@ -12,8 +12,8 @@ and keeps everything else from stock AxeOS (pools, Wi-Fi, settings, API).
 > ⚠️ **Install with the Bitaxe's own Settings → Update page only.** These are update files, not full flash
 > images: don't use the web flasher, esptool or any USB flasher with them.
 
-> 🧪 **Newer source on `main`: tune15** (8 more patches, see [CHANGELOG.md](CHANGELOG.md)). This is what the
-> author's Bitaxes run today. It is **source only, not a release**: the downloadable files are still tune9 beta 1.
+> 🧪 **Newer source on `main`: tune16** (13 more patches, see [CHANGELOG.md](CHANGELOG.md)). This is what the
+> author's Bitaxe Gammas run today. It is **source only, not a release**: the downloadable files are still tune9 beta 1.
 > Ideas, reviews and bug reports are welcome in Issues.
 
 ## What's new compared with stock AxeOS 2.15.3

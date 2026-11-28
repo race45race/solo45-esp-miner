@@ -1,5 +1,30 @@
 # Changelog
 
+## tune16 — source only, not released yet (2026-11-28)
+
+What the author's 9 Bitaxe Gammas run now (rolled out 2026-11-28 after a one-day test on one Gamma; no Hex
+build yet). No download: build it yourself with ESP-IDF v6.0.2 and install with Settings → Update. On top of
+tune15 (5 more patches, in order). Every tune10–tune15 feature stays as it was.
+
+1. New-block work goes to the chip right away, even if the pool leaves clean_jobs off: on a real prevhash
+   change the old block's queued jobs are dropped, and a job still being built is thrown away if a newer
+   block arrived meanwhile (each job is checked against its own block). Same-block clean jobs still only
+   clear the queue and keep the chip's jobs valid. Stratum V2 follows the same rules and records flush
+   timing too. Also: all 128 valid_jobs slots are cleared (was every 4th), the flush mode setting is read
+   outside a critical section (reading it inside could deadlock), and a nonce that loses a race with a
+   new block is counted in droppedBetween.
+2. Dead-connection watchdog: reconnect when a share has had no answer for 45 s, when a submit fails, or
+   after 15 minutes of total silence (a quiet solo pool is not bounced between blocks). V1 receive no longer
+   spins on 0-byte reads; SV2 receive is read in 5 s slices so the watchdog can stop it.
+3. Shares go through their own queue and task, so a slow or broken socket can no longer hold up reading
+   nonces from the chip. Shares at or above network difficulty (or 100× the pool difficulty) get more
+   retries. A share is only ever sent on the connection it was found on: V1 retries on the same socket
+   first and reconnects when its retries run out; an SV2 send failure reconnects at once (the encrypted
+   stream can't continue). A share left over from an old connection is dropped and logged, never re-sent.
+4. UART: after a bad frame, resync on the 0xAA55 preamble instead of flushing the receive buffer, so a good
+   nonce queued behind it (possibly a block) is not thrown away. Gives up after 512 bytes.
+5. Hashrate numbers are no longer reset at every new block (tune15 behaviour kept).
+
 ## tune15 — source only, not released yet (2026-11-27)
 
 This is the firmware the author's own Bitaxe Gammas run now. No download yet: build it yourself, or
