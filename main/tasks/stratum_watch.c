@@ -2,9 +2,37 @@
 
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "global_state.h"
 
 static const char *TAG = "stratum_watch";
+
+static SemaphoreHandle_t s_tx_lock;
+
+void stratum_watch_init(void)
+{
+    if (!s_tx_lock) {
+        s_tx_lock = xSemaphoreCreateMutex();
+        if (!s_tx_lock) {
+            ESP_LOGE(TAG, "Failed to create stratum tx mutex");
+        }
+    }
+}
+
+void stratum_watch_lock_tx(void)
+{
+    if (s_tx_lock) {
+        xSemaphoreTake(s_tx_lock, portMAX_DELAY);
+    }
+}
+
+void stratum_watch_unlock_tx(void)
+{
+    if (s_tx_lock) {
+        xSemaphoreGive(s_tx_lock);
+    }
+}
 
 void stratum_watch_note_rx(GlobalState *gs)
 {
@@ -59,6 +87,20 @@ void stratum_watch_on_connect(GlobalState *gs)
     gs->stratum_unanswered_since_us = 0;
     gs->stratum_last_rx_us = (uint64_t)esp_timer_get_time();
     gs->stratum_session++;
+    taskEXIT_CRITICAL(&gs->stratum_mux);
+}
+
+void stratum_watch_on_disconnect(GlobalState *gs)
+{
+    if (!gs) {
+        return;
+    }
+    // Bump the session now, not only when the next socket is up, so shares
+    // already in the submit queue become stale immediately and are not retried
+    // on a half-closed or soon-to-be-destroyed transport.
+    taskENTER_CRITICAL(&gs->stratum_mux);
+    gs->stratum_session++;
+    gs->stratum_unanswered_since_us = 0;
     taskEXIT_CRITICAL(&gs->stratum_mux);
 }
 

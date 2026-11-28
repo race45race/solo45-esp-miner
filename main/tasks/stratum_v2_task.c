@@ -117,15 +117,25 @@ static void clear_active_job_ids(uint32_t *active_job_ids, int *count)
 void stratum_v2_close_connection(GlobalState *GLOBAL_STATE)
 {
     ESP_LOGE(TAG, "Shutting down SV2 connection and restarting...");
-    if (GLOBAL_STATE->sv2_noise_ctx) {
-        sv2_noise_destroy(GLOBAL_STATE->sv2_noise_ctx);
-        GLOBAL_STATE->sv2_noise_ctx = NULL;
+    // Same lifetime rules as V1: bump the session, wait for any in-flight
+    // share write, then destroy the Noise context and transport.
+    stratum_watch_on_disconnect(GLOBAL_STATE);
+    taskENTER_CRITICAL(&GLOBAL_STATE->stratum_mux);
+    esp_transport_handle_t transport = GLOBAL_STATE->transport;
+    GLOBAL_STATE->transport = NULL;
+    sv2_noise_ctx_t *noise = GLOBAL_STATE->sv2_noise_ctx;
+    GLOBAL_STATE->sv2_noise_ctx = NULL;
+    taskEXIT_CRITICAL(&GLOBAL_STATE->stratum_mux);
+
+    stratum_watch_lock_tx();
+    if (noise) {
+        sv2_noise_destroy(noise);
     }
-    if (GLOBAL_STATE->transport) {
-        esp_transport_close(GLOBAL_STATE->transport);
-        esp_transport_destroy(GLOBAL_STATE->transport);
-        GLOBAL_STATE->transport = NULL;
+    if (transport) {
+        esp_transport_close(transport);
+        esp_transport_destroy(transport);
     }
+    stratum_watch_unlock_tx();
     SYSTEM_clean_jobs_queue(GLOBAL_STATE);
     vTaskDelay(1000 / portTICK_PERIOD_MS);
 }

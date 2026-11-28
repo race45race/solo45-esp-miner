@@ -179,6 +179,15 @@ static share_submit_item_t *dequeue_item(void)
     return item;
 }
 
+// Items waiting behind the one we have already dequeued.
+static int share_submit_queued_count(void)
+{
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    int n = s_count;
+    xSemaphoreGive(s_mutex);
+    return n;
+}
+
 #define SUBMIT_STALE_SESSION (-1000)   // tune16: share belongs to an earlier connection
 
 static int submit_item(GlobalState *gs, share_submit_item_t *item)
@@ -186,12 +195,22 @@ static int submit_item(GlobalState *gs, share_submit_item_t *item)
     // tune16: a share is only valid on the connection it was made on (job ids,
     // extranonce and SV2 channel are per connection), and only in its own
     // protocol. Never re-send it on a later connection or the other protocol.
-    bool now_sv2 = gs->stratum_protocol == STRATUM_PROTOCOL_V2;
-    if (item->session != stratum_watch_session(gs) || item->is_sv2 != now_sv2) {
+    if (item->session != stratum_watch_session(gs) ||
+        item->is_sv2 != (gs->stratum_protocol == STRATUM_PROTOCOL_V2)) {
         return SUBMIT_STALE_SESSION;
     }
+    // Hold the tx lock across the write so close/destroy cannot free the
+    // transport mid-send. Re-check session after taking it: disconnect bumps
+    // the session first, then waits for this lock, then destroys.
+    stratum_watch_lock_tx();
+    if (item->session != stratum_watch_session(gs) ||
+        item->is_sv2 != (gs->stratum_protocol == STRATUM_PROTOCOL_V2)) {
+        stratum_watch_unlock_tx();
+        return SUBMIT_STALE_SESSION;
+    }
+
+    int ret;
     if (item->is_sv2) {
-        int ret;
         uint32_t sv2_job_id = item->jobid ? (uint32_t)strtoul(item->jobid, NULL, 10) : 0;
         if (item->is_sv2_extended) {
             ret = stratum_v2_submit_share_extended(gs, sv2_job_id, item->nonce, item->ntime,
@@ -201,6 +220,7 @@ static int submit_item(GlobalState *gs, share_submit_item_t *item)
             ret = stratum_v2_submit_share(gs, sv2_job_id, item->nonce, item->ntime,
                                           item->rolled_version);
         }
+        stratum_watch_unlock_tx();
         return ret;
     }
 
@@ -210,15 +230,17 @@ static int submit_item(GlobalState *gs, share_submit_item_t *item)
     taskEXIT_CRITICAL(&gs->stratum_mux);
 
     if (transport == NULL) {
+        stratum_watch_unlock_tx();
         return -1;
     }
 
     uint64_t sent_time_us = 0;
-    int ret = STRATUM_V1_submit_share(transport, uid, item->user ? item->user : "",
-                                      item->jobid ? item->jobid : "",
-                                      item->extranonce2 ? item->extranonce2 : "",
-                                      item->ntime, item->nonce, item->version_bits,
-                                      &sent_time_us);
+    ret = STRATUM_V1_submit_share(transport, uid, item->user ? item->user : "",
+                                  item->jobid ? item->jobid : "",
+                                  item->extranonce2 ? item->extranonce2 : "",
+                                  item->ntime, item->nonce, item->version_bits,
+                                  &sent_time_us);
+    stratum_watch_unlock_tx();
     if (ret >= 0) {
         stratum_watch_note_submit_sent(gs);
         float process_time = (sent_time_us - item->asic_timestamp_us) / 1000.0f;
@@ -291,8 +313,12 @@ void share_submit_task(void *pvParameters)
 
         // V1: retry on the SAME connection first (a new connection would reject
         // the old job id). Reconnect only once this share's retries are used up.
-        int delay_ms = item->high_value ? SHARE_SUBMIT_HIGH_RETRY_DELAY_MS : SHARE_SUBMIT_RETRY_DELAY_MS;
-        vTaskDelay(delay_ms / portTICK_PERIOD_MS);
+        // Do not sleep if another share is already queued: a higher-diff share
+        // (possibly a block) should go out immediately.
+        if (share_submit_queued_count() == 0) {
+            int delay_ms = item->high_value ? SHARE_SUBMIT_HIGH_RETRY_DELAY_MS : SHARE_SUBMIT_RETRY_DELAY_MS;
+            vTaskDelay(delay_ms / portTICK_PERIOD_MS);
+        }
         if (item->retries_left <= 1) {
             stratum_watch_request_reconnect(gs, "share submit failed after retries");
         }

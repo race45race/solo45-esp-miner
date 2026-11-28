@@ -104,14 +104,20 @@ static void stratum_v1_reset_uid(GlobalState *GLOBAL_STATE)
 void stratum_v1_close_connection(GlobalState *GLOBAL_STATE)
 {
     ESP_LOGE(TAG, "Shutting down socket and restarting...");
+    // Mark queued shares stale before waiting for any in-flight write, then
+    // close/destroy only after the submit task has dropped the tx lock.
+    stratum_watch_on_disconnect(GLOBAL_STATE);
     taskENTER_CRITICAL(&GLOBAL_STATE->stratum_mux);
     esp_transport_handle_t transport = GLOBAL_STATE->transport;
     GLOBAL_STATE->transport = NULL;
     taskEXIT_CRITICAL(&GLOBAL_STATE->stratum_mux);
 
+    stratum_watch_lock_tx();
     if (transport != NULL) {
         esp_transport_close(transport);
+        esp_transport_destroy(transport);
     }
+    stratum_watch_unlock_tx();
     SYSTEM_clean_jobs_queue(GLOBAL_STATE);
     vTaskDelay(1000 / portTICK_PERIOD_MS);
 }
