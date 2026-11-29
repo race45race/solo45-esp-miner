@@ -97,10 +97,21 @@ static int noise_recv_exact(esp_transport_handle_t transport, uint8_t *buf, int 
 
 static int noise_send_all(esp_transport_handle_t transport, const uint8_t *buf, int len)
 {
-    int ret = esp_transport_write(transport, (const char *)buf, len, TRANSPORT_TIMEOUT_MS);
-    if (ret < 0) {
-        ESP_LOGE(TAG, "send failed: ret=%d", ret);
-        return -1;
+    /* tune18: send all of it (a partial write used to count as sent; the rest of the encrypted frame was lost) */
+    int sent = 0;
+    int64_t deadline = esp_timer_get_time() + (int64_t)TRANSPORT_TIMEOUT_MS * 1000;
+    while (sent < len) {
+        int left_ms = (int)((deadline - esp_timer_get_time()) / 1000);
+        if (left_ms <= 0) {
+            ESP_LOGE(TAG, "send timeout: %d of %d bytes sent", sent, len);
+            return -1;
+        }
+        int ret = esp_transport_write(transport, (const char *)buf + sent, len - sent, left_ms);
+        if (ret < 0) {
+            ESP_LOGE(TAG, "send failed: ret=%d (%d of %d bytes sent)", ret, sent, len);
+            return -1;
+        }
+        sent += ret;
     }
     return 0;
 }

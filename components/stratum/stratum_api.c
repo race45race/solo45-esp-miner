@@ -666,6 +666,39 @@ static void debug_stratum_tx(const char * msg)
     }
 }
 
+/* tune18: esp_transport_write can return after sending only part of a message (the TCP send buffer was full
+ * for the whole timeout). The rest was never sent: the pool got a cut-off line, and the next message ran into it.
+ * Keep writing until the whole message is out, the transport fails, or the timeout is used up. Returns the length
+ * on success, 0 if nothing went out before the timeout (as before), -1 if a message was cut off (the connection is
+ * then out of step and must be replaced), or the transport's own error. */
+static int write_all(esp_transport_handle_t transport, const char *buf, int len)
+{
+    int sent = 0;
+    int64_t deadline = esp_timer_get_time() + (int64_t)TRANSPORT_TIMEOUT_MS * 1000;
+    while (sent < len) {
+        int left_ms = (int)((deadline - esp_timer_get_time()) / 1000);
+        if (left_ms <= 0) {
+            if (sent > 0) {
+                ESP_LOGE(TAG, "stratum write: only %d of %d bytes sent before the timeout", sent, len);
+                return -1;
+            }
+            return 0;
+        }
+        int r = esp_transport_write(transport, buf + sent, len - sent, left_ms);
+        if (r < 0) {
+            if (sent > 0) {
+                ESP_LOGE(TAG, "stratum write: %d of %d bytes sent, then error %d", sent, len, r);
+            }
+            return r;
+        }
+        if (r == 0) {
+            continue;  /* nothing fit this time: try again until the deadline */
+        }
+        sent += r;
+    }
+    return sent;
+}
+
 int STRATUM_V1_subscribe(esp_transport_handle_t transport, int send_uid, const char * model)
 {
     // Subscribe
@@ -677,7 +710,7 @@ int STRATUM_V1_subscribe(esp_transport_handle_t transport, int send_uid, const c
         send_uid, model, version);
     debug_stratum_tx(subscribe_msg);
 
-    return esp_transport_write(transport, subscribe_msg, strlen(subscribe_msg), TRANSPORT_TIMEOUT_MS);
+    return write_all(transport, subscribe_msg, strlen(subscribe_msg));
 }
 
 int STRATUM_V1_suggest_difficulty(esp_transport_handle_t transport, int send_uid, uint32_t difficulty)
@@ -688,7 +721,7 @@ int STRATUM_V1_suggest_difficulty(esp_transport_handle_t transport, int send_uid
         send_uid, difficulty);
     debug_stratum_tx(difficulty_msg);
 
-    return esp_transport_write(transport, difficulty_msg, strlen(difficulty_msg), TRANSPORT_TIMEOUT_MS);
+    return write_all(transport, difficulty_msg, strlen(difficulty_msg));
 }
 
 int STRATUM_V1_extranonce_subscribe(esp_transport_handle_t transport, int send_uid)
@@ -699,7 +732,7 @@ int STRATUM_V1_extranonce_subscribe(esp_transport_handle_t transport, int send_u
         send_uid);
     debug_stratum_tx(extranonce_msg);
 
-    return esp_transport_write(transport, extranonce_msg, strlen(extranonce_msg), TRANSPORT_TIMEOUT_MS);
+    return write_all(transport, extranonce_msg, strlen(extranonce_msg));
 }
 
 int STRATUM_V1_authorize(esp_transport_handle_t transport, int send_uid, const char * username, const char * pass)
@@ -710,7 +743,7 @@ int STRATUM_V1_authorize(esp_transport_handle_t transport, int send_uid, const c
         send_uid, username, pass);
     debug_stratum_tx(authorize_msg);
 
-    return esp_transport_write(transport, authorize_msg, strlen(authorize_msg), TRANSPORT_TIMEOUT_MS);
+    return write_all(transport, authorize_msg, strlen(authorize_msg));
 }
 
 int STRATUM_V1_pong(esp_transport_handle_t transport, int message_id)
@@ -721,7 +754,7 @@ int STRATUM_V1_pong(esp_transport_handle_t transport, int message_id)
         message_id);
     debug_stratum_tx(pong_msg);
     
-    return esp_transport_write(transport, pong_msg, strlen(pong_msg), TRANSPORT_TIMEOUT_MS);
+    return write_all(transport, pong_msg, strlen(pong_msg));
 }
 
 int STRATUM_V1_send_version(esp_transport_handle_t transport, int message_id)
@@ -734,7 +767,7 @@ int STRATUM_V1_send_version(esp_transport_handle_t transport, int message_id)
         message_id, version);
     debug_stratum_tx(version_msg);
     
-    return esp_transport_write(transport, version_msg, strlen(version_msg), TRANSPORT_TIMEOUT_MS);
+    return write_all(transport, version_msg, strlen(version_msg));
 }
 
 /// @param transport Transport to write to
@@ -755,7 +788,7 @@ int STRATUM_V1_submit_share(esp_transport_handle_t transport, int send_uid, cons
         "{\"id\":%d,\"method\":\"mining.submit\",\"params\":[\"%s\",\"%s\",\"%s\",\"%08lx\",\"%08lx\",\"%08lx\"]}\n",
         send_uid, username, job_id, extranonce_2, ntime, nonce, version_bits);
 
-    int ret = esp_transport_write(transport, submit_msg, strlen(submit_msg), TRANSPORT_TIMEOUT_MS);
+    int ret = write_all(transport, submit_msg, strlen(submit_msg));
 
     uint64_t now = esp_timer_get_time();
     if (out_sent_time_us) {
@@ -777,5 +810,5 @@ int STRATUM_V1_configure_version_rolling(esp_transport_handle_t transport, int s
         send_uid);
     debug_stratum_tx(configure_msg);
 
-    return esp_transport_write(transport, configure_msg, strlen(configure_msg), TRANSPORT_TIMEOUT_MS);
+    return write_all(transport, configure_msg, strlen(configure_msg));
 }
