@@ -7,10 +7,14 @@
 // Chip side (BM1366/68/70): the chip returns a 16-bit rolled field. In the
 // block header it occupies version bits 28..13 (field << 13). All other
 // version bits come from the job (see Mujina bm13xx REFERENCE.md, "Version").
-// Whether the chip REPLACES the job's bits inside the mask with that field
-// or ORs it onto them has not been confirmed on silicon; the firmware assumes
-// replace (tune19, upstream #2041) and asic_result_task checks the other
-// candidates whenever a nonce fails, so either way the real version is found.
+// The firmware rebuilds the version by REPLACING the job's bits inside the mask
+// with that field (tune19, upstream #2041). Checked on silicon 2026-11-30 (BM1370
+// Gamma, solo45VrProbe=11 = job version bit 23 set, 20 min): every nonce matched
+// the replace rule (2400/2400; OR, all-16, XOR and no-match all 0) and the pool
+// accepted every share. If the chip's counter starts at the job's own field, OR
+// and replace give the same version, so that case is not told apart; the rule
+// used is the one that matched. asic_result_task still tries the other rules
+// whenever a nonce fails, so a different chip would still be caught.
 
 #include <stdbool.h>
 #include <stdint.h>

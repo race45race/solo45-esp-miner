@@ -337,9 +337,23 @@ void stratum_v1_task(void *pvParameters)
         stratum_v1_reset_uid(GLOBAL_STATE);
         SYSTEM_clean_jobs_queue(GLOBAL_STATE);
 
+        // tune21: no version rolling until THIS pool grants it. The mask used to survive a reconnect, and the
+        // tune19 reset only ran for one reply shape: an error reply to mining.configure arrives as a plain
+        // STRATUM_RESULT and {"version-rolling":false} fails to parse, so after a pool switch (or SV2 -> V1
+        // failover) the miner kept rolling bits a pool never agreed to. Only an accepted configure (or
+        // mining.set_version_mask) sets it again; the chip follows each job's own mask (tune20).
+        if (GLOBAL_STATE->version_mask != 0) {
+            ESP_LOGI(TAG, "Version mask %08lx cleared until the pool answers mining.configure", GLOBAL_STATE->version_mask);
+        }
+        GLOBAL_STATE->version_mask = 0;
+        GLOBAL_STATE->new_stratum_version_rolling_msg = true;
+
         ///// Start Stratum Action
         // mining.configure - ID: 1
-        STRATUM_V1_configure_version_rolling(GLOBAL_STATE->transport, stratum_get_next_uid(GLOBAL_STATE), &GLOBAL_STATE->version_mask);
+        // tune21: the connect-time writes also hold the tx lock, like every other write on this socket
+        int configure_message_id = stratum_get_next_uid(GLOBAL_STATE);
+        stratum_watch_lock_tx();
+        STRATUM_V1_configure_version_rolling(GLOBAL_STATE->transport, configure_message_id, &GLOBAL_STATE->version_mask);
 
         // mining.subscribe - ID: 2
         STRATUM_V1_subscribe(GLOBAL_STATE->transport, stratum_get_next_uid(GLOBAL_STATE), GLOBAL_STATE->DEVICE_CONFIG.family.asic.name);
@@ -351,6 +365,7 @@ void stratum_v1_task(void *pvParameters)
 
         //mining.authorize - ID: 3
         STRATUM_V1_authorize(GLOBAL_STATE->transport, authorize_message_id, username, password);
+        stratum_watch_unlock_tx();
 
         while (1) {
             // Check if coordinator wants us to shut down
@@ -464,14 +479,9 @@ void stratum_v1_task(void *pvParameters)
                         GLOBAL_STATE->new_stratum_version_rolling_msg = true;
                         protocol_coordinator_notify_success();
                     } else {
+                        // tune21: the mask was already cleared at connect, so rolling simply stays off
                         ESP_LOGE(TAG, "Configure result rejected: %s", stratum_api_v1_message.error_str);
-                        // tune19: this pool does not allow version rolling. Do not keep the previous pool's
-                        // mask (shares would carry version bits this pool never agreed to): roll nothing.
-                        if (GLOBAL_STATE->version_mask != 0) {
-                            ESP_LOGW(TAG, "Version rolling off for this pool (was mask %08lx)", GLOBAL_STATE->version_mask);
-                            GLOBAL_STATE->version_mask = 0;
-                            GLOBAL_STATE->new_stratum_version_rolling_msg = true;
-                        }
+                        ESP_LOGW(TAG, "Version rolling off for this pool");
                     }
                     break;
 
@@ -495,7 +505,11 @@ void stratum_v1_task(void *pvParameters)
                     break;
 
                 case MINING_PING:
+                    // tune21: hold the tx lock like the share writes (mbedTLS contexts are not thread-safe,
+                    // and a split write must not interleave with a share line)
+                    stratum_watch_lock_tx();
                     STRATUM_V1_pong(GLOBAL_STATE->transport, stratum_api_v1_message.message_id);
+                    stratum_watch_unlock_tx();
                     break;
 
                 case CLIENT_RECONNECT:
@@ -508,7 +522,9 @@ void stratum_v1_task(void *pvParameters)
                     break;
 
                 case CLIENT_GET_VERSION:
+                    stratum_watch_lock_tx();   // tune21
                     STRATUM_V1_send_version(GLOBAL_STATE->transport, stratum_api_v1_message.message_id);
+                    stratum_watch_unlock_tx();
                     break;
                 case STRATUM_RESULT:
                     {
@@ -534,16 +550,22 @@ void stratum_v1_task(void *pvParameters)
                                 ESP_LOGI(TAG, "setup message accepted");
                                 if (stratum_api_v1_message.message_id == authorize_message_id) {
                                     uint16_t difficulty = GLOBAL_STATE->SYSTEM_MODULE.pools[pool_idx].difficulty;
+                                    bool extranonce_subscribe = GLOBAL_STATE->SYSTEM_MODULE.pools[pool_idx].extranonce_subscribe;
+                                    stratum_watch_lock_tx();   // tune21
                                     if (difficulty > 0) {
                                         STRATUM_V1_suggest_difficulty(GLOBAL_STATE->transport, stratum_get_next_uid(GLOBAL_STATE), difficulty);
                                     }
-                                    bool extranonce_subscribe = GLOBAL_STATE->SYSTEM_MODULE.pools[pool_idx].extranonce_subscribe;
                                     if (extranonce_subscribe) {
                                         STRATUM_V1_extranonce_subscribe(GLOBAL_STATE->transport, stratum_get_next_uid(GLOBAL_STATE));
                                     }
+                                    stratum_watch_unlock_tx();
                                 }
                             } else {
                                 ESP_LOGE(TAG, "setup message rejected: %s", stratum_api_v1_message.error_str);
+                                if (stratum_api_v1_message.message_id == configure_message_id) {
+                                    // tune21: an error reply to mining.configure: this pool refuses version rolling
+                                    ESP_LOGW(TAG, "Version rolling off for this pool (mining.configure refused)");
+                                }
                             }
                         }
                     }

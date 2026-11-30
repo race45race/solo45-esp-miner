@@ -104,6 +104,16 @@ static void system_api_add_telemetry(cJSON *root, GlobalState *g) {
     cJSON_AddBoolToObject(root, "miningPaused", g->SYSTEM_MODULE.mining_paused);
     cJSON_AddNumberToObject(root, "overheat_mode", g->SYSTEM_MODULE.overheat_mode ? 1 : 0);
     cJSON_AddNumberToObject(root, "solo45ThrottleMhz", g->POWER_MANAGEMENT_MODULE.throttle_mhz);
+    // tune21: report the solo45 settings under the same names PATCH takes. They were saved but never shown, so
+    // the tuner page filled its form with defaults and "Start tune" wrote those back over the saved caps.
+    cJSON_AddNumberToObject(root, "solo45TuneMode", nvs_config_get_u16(NVS_CONFIG_SOLO45_TUNE_MODE));
+    cJSON_AddNumberToObject(root, "solo45TuneMaxMv", nvs_config_get_u16(NVS_CONFIG_SOLO45_TUNE_MAX_MV));
+    cJSON_AddNumberToObject(root, "solo45TuneMaxW", nvs_config_get_u16(NVS_CONFIG_SOLO45_TUNE_MAX_W));
+    cJSON_AddNumberToObject(root, "solo45TuneMaxErr", nvs_config_get_u16(NVS_CONFIG_SOLO45_TUNE_MAX_ERR));
+    cJSON_AddNumberToObject(root, "solo45TuneMaxErr100", nvs_config_get_u16(NVS_CONFIG_SOLO45_TUNE_MAX_ERR100));
+    cJSON_AddNumberToObject(root, "solo45FlushMode", nvs_config_get_u16(NVS_CONFIG_SOLO45_FLUSH_MODE));
+    cJSON_AddNumberToObject(root, "solo45VrProbe", nvs_config_get_u16(NVS_CONFIG_SOLO45_VR_PROBE));
+    cJSON_AddNumberToObject(root, "solo45SagMv", nvs_config_get_u16(NVS_CONFIG_SOLO45_SAG_MV));
     POWER_MANAGEMENT_add_json(root, g);
     AUTOTUNE_add_json(root);
     SYSTEM_flush_add_json(root);
