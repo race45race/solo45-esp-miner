@@ -7,20 +7,20 @@
 > the chip, the miner won't boot until you re-flash the official factory image over USB.
 
 ## Before you start
-1. Check the checksums (Windows PowerShell: `Get-FileHash esp-miner-solo45-tune9.bin`; Mac/Linux: `shasum -a 256 *.bin`)
+1. Check the checksums (Windows PowerShell: `Get-FileHash esp-miner-solo45-tune21.bin`; Mac/Linux: `shasum -a 256 *.bin`)
    against `SHA256SUMS.txt`. Don't flash if they differ.
 2. Note your current settings (frequency, core voltage, pools), or take screenshots.
 3. Download the **official** files too, so you can go back any time:
    `esp-miner.bin` and `www.bin` from the [ESP-Miner v2.15.3 release](https://github.com/bitaxeorg/ESP-Miner/releases/tag/v2.15.3).
 
-## Install
+## Install (also the way to update from tune9 beta 1)
 1. Open your Bitaxe's page in a browser (its IP address) → **Settings → Update** (or **System → Update**).
-2. **Firmware:** upload `esp-miner-solo45-tune9.bin`. Wait for the restart (~30 s).
-3. **Website:** upload `www-solo45-ui-4.bin`. Wait for the restart (~20 s).
+2. **Firmware:** upload `esp-miner-solo45-tune21.bin`. Wait for the restart (~30 s).
+3. **Website:** upload `www-solo45-ui-10.bin`. Wait for the restart (~20 s).
    Always do the website **after** the firmware: a firmware update switches the custom page off,
    and uploading the website switches it back on.
 4. Reload the page: you should see the **Solo45** page, and the firmware version
-   **v2.15.3-solo45-tune9** in the header.
+   **v2.15.3-solo45-tune21** in the header.
 
 ## Check it's working (after ~5 minutes)
 - Hashrate near your normal, **4/4 domains hashing**, shares accepted, no rejects piling up.

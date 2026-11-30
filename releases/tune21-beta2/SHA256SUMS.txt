@@ -1,0 +1,2 @@
+c34147f3d6dea0311b7276f03879a81edf24b8cb5890a5f2c4adeed719d92304  esp-miner-solo45-tune21.bin
+456a600151f04bdfe4ad8dec8f4c89b22c89dd4e0cb63d0fafb33383b96d3e6e  www-solo45-ui-10.bin

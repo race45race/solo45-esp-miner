@@ -1,6 +1,10 @@
 # Changelog
 
-## tune21 — source only, not released yet (2026-11-30)
+## tune21 — beta 2 release (2026-11-30)
+
+Released as **tune21 beta 2** (files in `releases/tune21-beta2`): it includes every change below since
+tune9 beta 1 (tune15 to tune21).
+
 
 Fixes from the outside recheck of tune20. Runs on all 9 of the author's Gammas since 2026-11-30 (one from
 13:49 UTC, two more from 14:35, the other six from 18:02-18:18 UTC; settings unchanged, 0 rejects). An outside
