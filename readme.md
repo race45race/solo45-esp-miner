@@ -7,6 +7,7 @@
 - ⚠️ **Install with the Bitaxe's own Settings → Update page only.** These are update files, not full flash images: don't use the web flasher, esptool or any USB flasher with them.
 - Downloads: [Releases](https://github.com/race45race/solo45-esp-miner/releases) (the files are also in [releases/tune21-beta2](releases/tune21-beta2))
 - Newest: **tune21 (beta 2)**, released 2026-11-30 (changes in [solo45/CHANGELOG.md](solo45/CHANGELOG.md)). Ideas and reviews welcome in Issues.
+- TinyChipHub BitaxeHex 703: source only on the [`hex703`](https://github.com/race45race/solo45-esp-miner/tree/hex703) branch (board 703 only, see its solo45/HEX703.md).
 - Build: `git clone --recursive`, then ESP-IDF v6.0.2, `idf.py set-target esp32s3 build`
 
 The original ESP-Miner readme follows.
