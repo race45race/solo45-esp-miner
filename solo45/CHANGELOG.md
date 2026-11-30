@@ -2,8 +2,9 @@
 
 ## tune21 — source only, not released yet (2026-11-30)
 
-Fixes from the outside recheck of tune20. In a one-day test on one of the author's Gammas since 2026-11-30
-(the other 8 run tune17b). On top of tune20:
+Fixes from the outside recheck of tune20. Runs on all 9 of the author's Gammas since 2026-11-30 (one from
+13:49 UTC, two more from 14:35, the other six from 18:02-18:18 UTC; settings unchanged, 0 rejects). An outside
+recheck of tune21 found nothing new. On top of tune20:
 
 1. Version mask: cleared at every V1 connect, before mining.configure, and set again only when this pool
    grants rolling (an accepted configure or mining.set_version_mask). tune19's "refused configure turns

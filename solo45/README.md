@@ -13,7 +13,7 @@ and keeps everything else from stock AxeOS (pools, Wi-Fi, settings, API).
 > images: don't use the web flasher, esptool or any USB flasher with them.
 
 > 🧪 **Newer source on `main`: tune21** (20 more patches, see [CHANGELOG.md](CHANGELOG.md)). The author's Bitaxe
-> Gammas run tune17b today; tune21 is in its one-day test. It is **source only, not a release**: the downloadable files are still tune9 beta 1.
+> Gammas (all 9) run tune21 since 2026-11-30. It is **source only, not a release**: the downloadable files are still tune9 beta 1.
 > Ideas, reviews and bug reports are welcome in Issues.
 
 ## What's new compared with stock AxeOS 2.15.3
