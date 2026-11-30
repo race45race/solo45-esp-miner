@@ -12,13 +12,21 @@
 #include "asic_common.h"
 #include "global_state.h"
 #include "mining.h"
+#include "utils.h"
 #include "device_config.h"
 #include "frequency_transition_bmXX.h"
 
 static const char *TAG = "asic";
 
+// tune20: the version mask last written to the chip(s). Every BMxxxx_init()
+// writes STRATUM_DEFAULT_VERSION_MASK, so a (re)init resets this.
+static uint32_t s_chip_version_mask = STRATUM_DEFAULT_VERSION_MASK;
+static bool s_chip_version_mask_known = false;
+
 uint8_t ASIC_init(GlobalState * GLOBAL_STATE)
 {
+    s_chip_version_mask = STRATUM_DEFAULT_VERSION_MASK;
+    s_chip_version_mask_known = true;
     ESP_LOGI(TAG, "Initializing %dx %s", GLOBAL_STATE->DEVICE_CONFIG.family.asic_count, GLOBAL_STATE->DEVICE_CONFIG.family.asic.name);
     switch (GLOBAL_STATE->DEVICE_CONFIG.family.asic.id) {
         case BM1397:
@@ -99,6 +107,8 @@ void ASIC_send_work(GlobalState * GLOBAL_STATE, bm_job * next_job)
 
 void ASIC_set_version_mask(GlobalState * GLOBAL_STATE, uint32_t mask)
 {
+    s_chip_version_mask = mask;
+    s_chip_version_mask_known = true;
     switch (GLOBAL_STATE->DEVICE_CONFIG.family.asic.id) {
         case BM1397:
             BM1397_set_version_mask(mask);
@@ -119,6 +129,20 @@ void ASIC_set_version_mask(GlobalState * GLOBAL_STATE, uint32_t mask)
             ESP_LOGE(TAG, "Unknown ASIC id %d — cannot set version mask", GLOBAL_STATE->DEVICE_CONFIG.family.asic.id);
             break;
     }
+}
+
+// tune20: write the mask only when the job about to be sent needs a different
+// one than the chip has. Called right before ASIC_send_work(), so the chip
+// always rolls exactly the bits recorded in that job's version_mask.
+void ASIC_ensure_version_mask(GlobalState * GLOBAL_STATE, uint32_t mask)
+{
+    if (s_chip_version_mask_known && s_chip_version_mask == mask) {
+        return;
+    }
+    ESP_LOGI(TAG, "Chip version mask %08lx -> %08lx (rolls %lu bits)",
+             (unsigned long) s_chip_version_mask, (unsigned long) mask,
+             (unsigned long) __builtin_popcount(mask & BIP320_VERSION_ROLLING_MASK));
+    ASIC_set_version_mask(GLOBAL_STATE, mask);
 }
 
 void ASIC_set_frequency(GlobalState * GLOBAL_STATE)

@@ -17,6 +17,7 @@
 #include "stratum_v2_task.h"
 #include "utils.h"
 #include "nvs_config.h"
+#include "version_roll.h"
 
 static const char *TAG = "create_jobs_task";
 
@@ -26,6 +27,29 @@ static const char *TAG = "create_jobs_task";
 static void generate_work(GlobalState *GLOBAL_STATE, mining_notify *notification, uint64_t extranonce_2, double difficulty);
 static void generate_work_sv2(GlobalState *GLOBAL_STATE, sv2_job_t *job, double difficulty);
 static void generate_work_sv2_ext(GlobalState *GLOBAL_STATE, sv2_ext_job_t *job, double difficulty, uint64_t extranonce_2_counter);
+
+// tune20: last step before a job goes to the chip.
+// 1. Optional diagnostic (Solo45 setting solo45VrProbe = 1..16, 0 = off): set version bit 12+N
+//    in the job's base version, but only when that bit is inside the job's rolling mask. Pools
+//    rebuild the version from the masked field we submit, so this never changes what the pool
+//    accepts; it shows on silicon whether the chip replaces or ORs the bits inside the mask
+//    (asic_result_task logs which rule matched). Not for BM1397 (host-side midstates).
+// 2. Make sure the chip rolls exactly this job's mask.
+static void solo45_vr_before_send(GlobalState *GLOBAL_STATE, bm_job *job)
+{
+    static uint32_t logged_probe = 0;
+    uint32_t bit = solo45_vr_probe_bit(nvs_config_get_u16(NVS_CONFIG_SOLO45_VR_PROBE));
+    if (GLOBAL_STATE->DEVICE_CONFIG.family.asic.id == BM1397 || !(job->version_mask & bit)) {
+        bit = 0;
+    }
+    if (bit != logged_probe) {
+        ESP_LOGW(TAG, "Version-rolling probe %s: base version |= %08lx inside mask %08lx",
+                 bit ? "ON" : "OFF", (unsigned long) bit, (unsigned long) job->version_mask);
+        logged_probe = bit;
+    }
+    job->version |= bit;
+    ASIC_ensure_version_mask(GLOBAL_STATE, job->version_mask);
+}
 
 // Free a work item using the correct free function for the protocol it was created under
 static void free_work_item(GlobalState *GLOBAL_STATE, void *work, stratum_protocol_t protocol)
@@ -173,8 +197,10 @@ void create_jobs_task(void *pvParameters)
             }
 
             if (GLOBAL_STATE->new_stratum_version_rolling_msg && GLOBAL_STATE->ASIC_initalized) {
-                ESP_LOGI(TAG, "Set chip version rolls %i", (int)(GLOBAL_STATE->version_mask >> 13));
-                ASIC_set_version_mask(GLOBAL_STATE, GLOBAL_STATE->version_mask);
+                // tune20: the chip register is now written right before each job is sent
+                // (ASIC_ensure_version_mask), from that job's own mask, so it can never
+                // differ from the mask the result side uses to rebuild the version.
+                ESP_LOGI(TAG, "Pool version mask now %08lx", (unsigned long) GLOBAL_STATE->version_mask);
                 GLOBAL_STATE->new_stratum_version_rolling_msg = false;
             }
 
@@ -287,11 +313,12 @@ static void generate_work(GlobalState *GLOBAL_STATE, mining_notify *notification
         return;
     }
 
-    construct_bm_job(notification, merkle_root, GLOBAL_STATE->version_mask, difficulty, next_job);
+    uint32_t version_mask = GLOBAL_STATE->version_mask;   // tune20: one snapshot for the whole job
+    construct_bm_job(notification, merkle_root, version_mask, difficulty, next_job);
 
     next_job->extranonce2 = strdup(extranonce_2_str);
     next_job->jobid = strdup(notification->job_id);
-    next_job->version_mask = GLOBAL_STATE->version_mask;
+    next_job->version_mask = version_mask;
 
     // Check if ASIC is initialized before trying to send work
     if (!GLOBAL_STATE->ASIC_initalized) {
@@ -308,6 +335,7 @@ static void generate_work(GlobalState *GLOBAL_STATE, mining_notify *notification
         return;
     }
 
+    solo45_vr_before_send(GLOBAL_STATE, next_job);   // tune20
     ASIC_send_work(GLOBAL_STATE, next_job);
     SYSTEM_flush_note_sent(notification->job_id);   // tune12: T1
 }
@@ -387,6 +415,7 @@ static void generate_work_sv2(GlobalState *GLOBAL_STATE, sv2_job_t *sv2_job, dou
         return;
     }
 
+    solo45_vr_before_send(GLOBAL_STATE, next_job);   // tune20
     ASIC_send_work(GLOBAL_STATE, next_job);
     SYSTEM_flush_note_sent(jobid_str);   // tune17b: SV2 flush timing T1 (was V1 only)
 }
@@ -405,7 +434,9 @@ static void generate_work_sv2_ext(GlobalState *GLOBAL_STATE, sv2_ext_job_t *ext_
         return;
     }
 
-    uint32_t version_mask = GLOBAL_STATE->version_mask;
+    // tune20: SV2 NewExtendedMiningJob.version_rolling_allowed = false means "use version as sent".
+    // It was parsed but ignored, so the chip kept rolling and every share would have been invalid.
+    uint32_t version_mask = ext_job->version_rolling_allowed ? GLOBAL_STATE->version_mask : 0;
 
     // Derive extranonce_2 from counter
     // SV2 spec: extranonce_size is the miner's rollable portion (not total)
@@ -498,6 +529,7 @@ static void generate_work_sv2_ext(GlobalState *GLOBAL_STATE, sv2_ext_job_t *ext_
         return;
     }
 
+    solo45_vr_before_send(GLOBAL_STATE, next_job);   // tune20
     ASIC_send_work(GLOBAL_STATE, next_job);
     SYSTEM_flush_note_sent(jobid_str);   // tune17b: SV2 flush timing T1 (was V1 only)
 }

@@ -41,6 +41,9 @@ typedef struct task_result
     uint32_t value;
     uint8_t core_id;
     uint8_t small_core_id;
+    // tune20: raw 16-bit rolled-version field from the chip (BM1370), for version-rule checks
+    uint16_t chip_version_field;
+    bool chip_version_valid;
     // ---- timestamp
     uint64_t timestamp_us;
 } task_result;

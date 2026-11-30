@@ -20,8 +20,67 @@
 #include "share_submit_task.h"
 #include "stratum_watch.h"
 #include <inttypes.h>
+#include "version_roll.h"
 
 static const char *TAG = "asic_result";
+
+// ---- tune20: version-rule check -------------------------------------------------
+// The chip only reports a nonce whose hash meets its ticket difficulty (256 on the
+// Gamma), so a nonce that scores lower here was either a real hardware error or a
+// version rebuilt with the wrong rule. When that happens, try the other ways the
+// chip could combine its rolled field with the job version (version_roll.h). A
+// random version passing the ticket check has odds of about 2^-40, so a match means
+// it is the version the chip really hashed. Use it only if the pool can rebuild it
+// from the masked field we submit. Counters are logged every 600 nonces (~10 min).
+static uint32_t s_vr_total, s_vr_ok, s_vr_none, s_vr_unsendable;
+static uint32_t s_vr_alt[SOLO45_VR_ALT_COUNT];
+static const char *const s_vr_alt_name[SOLO45_VR_ALT_COUNT] = {"OR", "all-16-bits", "XOR"};
+
+static double solo45_vr_check(GlobalState *gs, const bm_job *job, task_result *r, double diff)
+{
+    const double pass = (double) gs->DEVICE_CONFIG.family.asic.difficulty * 0.99;
+    s_vr_total++;
+    if (diff >= pass) {
+        s_vr_ok++;
+    } else if (r->chip_version_valid && job->version_mask != 0) {
+        bool found = false;
+        for (int k = 0; k < SOLO45_VR_ALT_COUNT && !found; k++) {
+            uint32_t v = solo45_vr_alternate((solo45_vr_alt_t) k, job->version, r->chip_version_field);
+            if (v == r->rolled_version) continue;   // same version as already tested: no new hash
+            double d = test_nonce_value(job, r->nonce, v);
+            if (d < pass) continue;
+            found = true;
+            if (solo45_vr_pool_can_rebuild(job->version, v, job->version_mask)) {
+                uint32_t n = ++s_vr_alt[k];
+                if (n <= 8 || (n & 63) == 0) {
+                    ESP_LOGW(TAG, "Version rule: nonce %08" PRIx32 " matched the %s rule (version %08" PRIx32
+                                  ", replace rule gave %08" PRIx32 ", job %08" PRIx32 " mask %08" PRIx32 "), using it [%lu]",
+                             r->nonce, s_vr_alt_name[k], v, r->rolled_version, job->version, job->version_mask,
+                             (unsigned long) n);
+                }
+                r->rolled_version = v;
+                diff = d;
+            } else {
+                uint32_t n = ++s_vr_unsendable;
+                if (n <= 8 || (n & 63) == 0) {
+                    ESP_LOGE(TAG, "Version rule: nonce %08" PRIx32 " matched the %s rule (version %08" PRIx32
+                                  ") but that changes bits outside the pool mask %08" PRIx32 ": cannot submit [%lu]",
+                             r->nonce, s_vr_alt_name[k], v, job->version_mask, (unsigned long) n);
+                }
+            }
+        }
+        if (!found) s_vr_none++;
+    } else {
+        s_vr_none++;
+    }
+    if ((s_vr_total % 600) == 0) {
+        ESP_LOGI(TAG, "Version check: %lu nonces | replace rule ok %lu | OR %lu | all-16 %lu | XOR %lu | unsendable %lu | no match (HW error) %lu",
+                 (unsigned long) s_vr_total, (unsigned long) s_vr_ok, (unsigned long) s_vr_alt[SOLO45_VR_ALT_OR],
+                 (unsigned long) s_vr_alt[SOLO45_VR_ALT_FULL16], (unsigned long) s_vr_alt[SOLO45_VR_ALT_XOR],
+                 (unsigned long) s_vr_unsendable, (unsigned long) s_vr_none);
+    }
+    return diff;
+}
 
 static share_submit_item_t *make_submit_item(GlobalState *GLOBAL_STATE, bm_job *active_job,
                                              task_result *asic_result, double nonce_diff,
@@ -135,6 +194,7 @@ void ASIC_result_task(void *pvParameters)
         SYSTEM_flush_note_nonce(active_job->jobid, (int64_t) asic_result->timestamp_us);   // tune12: T2
         // check the nonce difficulty
         double nonce_diff = test_nonce_value(active_job, asic_result->nonce, asic_result->rolled_version);
+        nonce_diff = solo45_vr_check(GLOBAL_STATE, active_job, asic_result, nonce_diff);   // tune20
 
         if (GLOBAL_STATE->SELF_TEST_MODULE.is_active) {
             self_test_record_nonce(GLOBAL_STATE, nonce_diff);
@@ -146,7 +206,7 @@ void ASIC_result_task(void *pvParameters)
         // tune19 (upstream #2041, BIP-310): send the whole masked field. The pool rebuilds the version as
         // (job_version & ~mask) | (bits & mask), so the XOR (only the changed bits) broke every share when
         // the template version had a bit inside the mask.
-        uint32_t version_bits = asic_result->rolled_version & active_job->version_mask;
+        uint32_t version_bits = solo45_vr_v1_bits(asic_result->rolled_version, active_job->version_mask);
         if (GLOBAL_STATE->network_nonce_diff > 0 && nonce_diff >= (double)GLOBAL_STATE->network_nonce_diff) {
             // tune19: everything needed to rebuild a block by hand if it never reaches the pool
             ESP_LOGE(TAG, "BLOCK CANDIDATE diff %.0f: job %s extranonce1 %s extranonce2 %s ntime %08" PRIx32
