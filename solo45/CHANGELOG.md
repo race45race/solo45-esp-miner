@@ -1,5 +1,30 @@
 # Changelog
 
+## tune18 — source only, not released yet (2026-11-30)
+
+In a one-day test on one of the author's Gammas since 2026-11-29 (the other 8 run tune17b). On top of tune17b:
+
+1. Whole stratum messages: esp_transport_write can return after sending only part of a message when the TCP
+   send buffer stays full. V1 messages now go through a write_all() loop and SV2 frames through
+   noise_send_all(), until the whole message is out, the transport fails or the timeout is used up. A cut-off
+   message returns -1 so the connection is replaced instead of sending the pool half a line or a broken
+   encrypted frame. (Same idea as upstream bitaxe #2035.)
+2. Auto-tuner ranks points by good hashrate: ghs * (1 - err%/100) for the power tune and J per good TH for the
+   efficiency tune (was raw hashrate / raw J/TH, so a point near the error limit could beat a cleaner one).
+   The 0.5% tie band and the saved NVS layout are unchanged. (Contributed patch.)
+
+## tune17b — source only (2026-11-28)
+
+What the author's 9 Gammas run now (rolled out 2026-11-29 after a one-day test on one Gamma).
+
+1. tune17: the share-submit task and the stratum task can run at the same time; closing the transport (and the
+   SV2 Noise context) while a share was being written could crash the miner. Writes now hold a tx lock, and
+   close/destroy waits for an in-flight write. The V1 transport is destroyed on reconnect (stock leaked it), the
+   connection session is bumped at disconnect so queued shares are never retried on a dead socket, and the V1
+   retry delay is skipped when another share is already waiting. (Contributed patch.)
+2. tune17b: SV2 jobs now record reaching the chip, so solo45Flush timing is measured on SV2 too (tune16 showed
+   every SV2 clean job as "replaced before its first nonce"; display only, mining was fine).
+
 ## tune16 — source only, not released yet (2026-11-28)
 
 What the author's 9 Bitaxe Gammas run now (rolled out 2026-11-28 after a one-day test on one Gamma; no Hex
