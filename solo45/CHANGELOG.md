@@ -1,5 +1,34 @@
 # Changelog
 
+## tune19 — source only, not released yet (2026-11-30)
+
+Fixes from an outside review of tune16. In a one-day test on one of the author's Gammas since 2026-11-30 (the
+other 8 run tune17b). On top of tune18:
+
+1. Version rolling (upstream bitaxe #2041): the chip's rolled field now replaces the job's bits inside the
+   negotiated mask (BM1366/1368/1370/1373), and mining.submit sends `rolled_version & version_mask` (BIP-310)
+   instead of the XOR with the job version. With a template version that has any bit inside 0x1FFFE000 (a
+   future soft-fork signal, a regtest -vbparams deployment, a pool that pre-sets bits) every share was invalid
+   and a real block nonce scored low and was never sent. No change while the version is 0x20000000.
+2. V1 submit: a write that sends nothing before the timeout is no longer counted as sent; it returns
+   STRATUM_V1_SUBMIT_NOT_SENT and is retried on the same socket. A transport error or a cut-off message now
+   reconnects at once instead of retrying 12 x 500 ms on a dead socket (the share can't go out on a new
+   connection anyway).
+3. Submit timing (upstream bitaxe #2085): the response-time stamp and the watchdog's "share in flight" mark
+   are set before the write, so a fast pool reply is never missed (no uncounted accepted share, no false 45 s
+   reconnect).
+4. UART: after a CRC failure on a falsely matched preamble, continue from the next preamble in the buffer
+   instead of dropping it, so a good nonce frame right behind a cut-off one is kept.
+5. A refused mining.configure turns version rolling off instead of keeping the previous pool's mask.
+6. SV2 Noise (upstream bitaxe #2128): no ECDH shared secret, chaining key or temp key in the log any more.
+7. A nonce at network difficulty is logged at ERROR with job id, extranonce1/2, ntime, nonce and version, so a
+   block that never reaches the pool can be rebuilt by hand.
+
+Host tests of the changed functions (cut from the sources, built with gcc + ASan/UBSan): version round trip
+0/65536 wrong for base versions 0x20000000, 0x20002000, 0x3fffe000 and a refused mask (tune18: 65536/65536
+wrong whenever a bit is inside the mask); UART 2 of 2 good frames after a cut-off frame (tune18: 1 of 2);
+submit "nothing sent", "cut off" and "socket error" never counted as sent, timing stamped before the write.
+
 ## tune18 — source only, not released yet (2026-11-30)
 
 In a one-day test on one of the author's Gammas since 2026-11-29 (the other 8 run tune17b). On top of tune17b:
