@@ -1,5 +1,25 @@
 # Changelog
 
+## tune21 — source only, not released yet (2026-11-30)
+
+Fixes from the outside recheck of tune20. In a one-day test on one of the author's Gammas since 2026-11-30
+(the other 8 run tune17b). On top of tune20:
+
+1. Version mask: cleared at every V1 connect, before mining.configure, and set again only when this pool
+   grants rolling (an accepted configure or mining.set_version_mask). tune19's "refused configure turns
+   rolling off" never ran: an error reply to mining.configure arrives as a plain result, and
+   `{"version-rolling":false}` fails to parse. So after a pool switch or an SV2 -> V1 failover the miner kept
+   rolling bits the new pool never agreed to. An error reply to the configure id is now logged as
+   "Version rolling off for this pool".
+2. `/api/system/info` now reports `solo45TuneMode`, `solo45TuneMaxMv`, `solo45TuneMaxW`, `solo45TuneMaxErr`,
+   `solo45TuneMaxErr100`, `solo45FlushMode`, `solo45VrProbe` and `solo45SagMv` under the names PATCH takes.
+   They were saved but never shown, so the tuner page filled its form with defaults and "Start tune" wrote
+   those back over saved power, mV and error caps.
+3. Every write the V1 stratum task makes itself (configure, subscribe, authorize, pong, client.get_version
+   reply, suggest_difficulty, extranonce.subscribe) now holds the same tx lock as share writes (matters on
+   TLS, where mbedTLS contexts are not thread-safe, and for split writes).
+4. `version_roll.h`: the comment now records the silicon check (replace rule confirmed, see tune20).
+
 ## tune20 — source only, not released yet (2026-11-30)
 
 Contributed patch from an outside review of tune19 (which found tune19's version rolling correct for real
