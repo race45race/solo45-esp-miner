@@ -65,5 +65,8 @@ extern volatile uint32_t g_solo45_dropped_nonces;
 // Solo45 tune13: every nonce read back from the chip(s), and every job written to them
 extern volatile uint32_t g_solo45_chip_nonces;
 extern volatile uint32_t g_solo45_jobs_sent;
+// Solo45 Hex: valid nonces per chip (index = the chip number the driver decodes)
+#define SOLO45_MAX_CHIPS 16
+extern volatile uint32_t g_solo45_chip_nonces_per[SOLO45_MAX_CHIPS];
 
 #endif /* ASIC_COMMON_H_ */

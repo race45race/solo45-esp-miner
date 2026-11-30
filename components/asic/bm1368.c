@@ -1,4 +1,5 @@
 #include "bm1368.h"
+#include "asic_common.h"
 
 #include "crc.h"
 #include "global_state.h"
@@ -11,6 +12,7 @@
 #include "freertos/task.h"
 #include "frequency_transition_bmXX.h"
 #include "pll.h"
+#include "version_roll.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -311,19 +313,22 @@ task_result * BM1368_process_work(GlobalState * GLOBAL_STATE)
     uint8_t asic_nr = (uint8_t)((nonce_h >> 17) & 0xff) / address_interval;
     uint8_t core_id = (uint8_t)((nonce_h >> 25) & 0x7f);
     uint8_t small_core_id = asic_result.job.id & 0x0f;
-    uint32_t version_bits = (ntohs(asic_result.job.version) << 13);
+    uint16_t chip_field = ntohs(asic_result.job.version); // rolled field, header version bits 28..13
 
     // Read active_jobs[job_id] under the lock
     pthread_mutex_lock(&GLOBAL_STATE->valid_jobs_lock);
     if (GLOBAL_STATE->valid_jobs[job_id] == 0 || GLOBAL_STATE->ASIC_TASK_MODULE.active_jobs[job_id] == NULL) {
         pthread_mutex_unlock(&GLOBAL_STATE->valid_jobs_lock);
-        ESP_LOGW(TAG, "Invalid job nonce found, 0x%02X", job_id);
+        uint32_t dropped = ++g_solo45_dropped_nonces;   // Solo45 tune12c (Hex port)
+        if ((dropped & 63) == 1) {
+            ESP_LOGW(TAG, "Invalid job nonce found, 0x%02X (%lu dropped so far)", job_id, (unsigned long) dropped);
+        }
         return NULL;
     }
     // tune19 (upstream #2041): the rolled field replaces the job's bits inside the mask
     const bm_job *rj = GLOBAL_STATE->ASIC_TASK_MODULE.active_jobs[job_id];
-    uint32_t vmask = rj->version_mask & BIP320_VERSION_ROLLING_MASK;
-    uint32_t rolled_version = (rj->version & ~vmask) | (version_bits & vmask);
+    // tune20 (Hex port): same rule, from the shared version_roll.h helper (host-tested against real blocks).
+    uint32_t rolled_version = solo45_vr_reconstruct(rj->version, rj->version_mask, chip_field);
     pthread_mutex_unlock(&GLOBAL_STATE->valid_jobs_lock);
 
     result.job_id = job_id;
@@ -332,6 +337,8 @@ task_result * BM1368_process_work(GlobalState * GLOBAL_STATE)
     result.asic_nr = asic_nr;
     result.core_id = core_id;
     result.small_core_id = small_core_id;
+    result.chip_version_field = chip_field;   // tune20: lets asic_result_task check other version rules
+    result.chip_version_valid = true;
 
     return &result;
 }

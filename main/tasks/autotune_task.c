@@ -768,13 +768,33 @@ static uint32_t chip_talk_count(void)
     return g_solo45_chip_nonces + g_solo45_dropped_nonces;
 }
 
-static struct { uint32_t talk, jobs; int quiet_s; } SIL;
+// Hex (6 chips): one chip can go silent while the other five keep the whole-chain
+// count moving, so each chip is watched too. A chip that has sent nonces since boot
+// and then sends none for WATCH_DEAD_S while work goes out is silent. A Hex chip
+// returns a nonce about every 1-2 s (2026-11-21: 18-33 per chip in 40 s on
+// Bitaxe4/5), so 120 s with none is not bad luck. A chip number that never got a
+// nonce is not watched, so a chip-number mix-up can't cause re-inits.
+static struct {
+    uint32_t talk, jobs; int quiet_s;
+    uint32_t chip[SOLO45_MAX_CHIPS]; int chip_quiet_s[SOLO45_MAX_CHIPS]; int worst_chip;
+} SIL;
+
+static int watched_chips(void)
+{
+    int n = G->DEVICE_CONFIG.family.asic_count;
+    return n > SOLO45_MAX_CHIPS ? SOLO45_MAX_CHIPS : n;
+}
 
 static void silent_reset(void)
 {
     SIL.talk = chip_talk_count();
     SIL.jobs = g_solo45_jobs_sent;
     SIL.quiet_s = 0;
+    for (int c = 0; c < watched_chips(); c++) {
+        SIL.chip[c] = g_solo45_chip_nonces_per[c];
+        SIL.chip_quiet_s[c] = 0;
+    }
+    SIL.worst_chip = -1;
 }
 
 // Called every 2 s while the watch runs: seconds of work sent with no nonce back.
@@ -782,11 +802,24 @@ static void silent_reset(void)
 static int silent_tick(void)
 {
     uint32_t talk = chip_talk_count(), jobs = g_solo45_jobs_sent;
+    bool work = jobs != SIL.jobs;
     if (talk != SIL.talk) SIL.quiet_s = 0;
-    else if (jobs != SIL.jobs) SIL.quiet_s += 2;
+    else if (work) SIL.quiet_s += 2;
+    int worst = SIL.quiet_s;
+    SIL.worst_chip = -1;
+    int chips = watched_chips();
+    if (chips > 1) {
+        for (int c = 0; c < chips; c++) {
+            uint32_t n = g_solo45_chip_nonces_per[c];
+            if (n != SIL.chip[c]) SIL.chip_quiet_s[c] = 0;
+            else if (work && n > 0) SIL.chip_quiet_s[c] += 2;
+            SIL.chip[c] = n;
+            if (SIL.chip_quiet_s[c] > worst) { worst = SIL.chip_quiet_s[c]; SIL.worst_chip = c; }
+        }
+    }
     SIL.talk = talk;
     SIL.jobs = jobs;
-    return SIL.quiet_s;
+    return worst;
 }
 
 static void domain_watch(int * dead_s)
@@ -798,6 +831,7 @@ static void domain_watch(int * dead_s)
     float w = weakest_domain(mhz);
     *dead_s = (w >= 0 && w < DOMAIN_DEAD_RATIO) ? *dead_s + 2 : 0;
     bool silent = silent_tick() >= WATCH_DEAD_S;
+    int silent_chip = SIL.worst_chip;   // Hex: >= 0 when one chip is silent and others talk
     if (*dead_s < WATCH_DEAD_S && !silent) return;
     *dead_s = 0;
     silent_reset();
@@ -810,7 +844,9 @@ static void domain_watch(int * dead_s)
     W.window_count++;
     W.reinits++;
     WT.reinits++;
-    if (silent) {
+    if (silent && silent_chip >= 0) {
+        watch_note("chip %d returned no nonce for %d s while the others did, at %.0f MHz; re-initialising the chips", silent_chip, WATCH_DEAD_S, mhz);
+    } else if (silent) {
         watch_note("the chip returned no nonce for %d s while getting work at %.0f MHz; re-initialising the chip", WATCH_DEAD_S, mhz);
     } else {
         watch_note("a domain was at %.0f%% for %d s at %.0f MHz; re-initialising the chip", w * 100, WATCH_DEAD_S, mhz);
@@ -819,12 +855,17 @@ static void domain_watch(int * dead_s)
     vTaskDelay(5000 / portTICK_PERIOD_MS);
     G->SYSTEM_MODULE.mining_paused = false;
     uint32_t talk0 = chip_talk_count();
+    uint32_t per0[SOLO45_MAX_CHIPS];
+    for (int c = 0; c < watched_chips(); c++) per0[c] = g_solo45_chip_nonces_per[c];
     vTaskDelay(20000 / portTICK_PERIOD_MS);
     int alive = 0;
     for (int s = 0; s < 90 && alive < 10; s++) {
         vTaskDelay(1000 / portTICK_PERIOD_MS);
         float x = weakest_domain(G->POWER_MANAGEMENT_MODULE.actual_frequency);
         bool talking = chip_talk_count() != talk0;   // tune13: a silent chip must send nonces again
+        for (int c = 0; talking && watched_chips() > 1 && c < watched_chips(); c++) {
+            if (per0[c] > 0 && g_solo45_chip_nonces_per[c] == per0[c]) talking = false;   // Hex: every chip
+        }
         alive = ((x < 0 || x >= DOMAIN_ALIVE_RATIO) && talking) ? alive + 1 : 0;
     }
     if (alive >= 10) {
@@ -909,6 +950,10 @@ void AUTOTUNE_add_json(cJSON * root)
     cJSON_AddNumberToObject(t, "watchFixedTotal", WT.fixed);
     cJSON_AddNumberToObject(t, "watchRestartsTotal", WT.restarts);
     cJSON_AddStringToObject(t, "watchLastEver", WT.last);
+    cJSON * cn = cJSON_AddArrayToObject(t, "chipNonces");   // Solo45 Hex: per-chip silent watch
+    for (int c = 0; cn && c < watched_chips(); c++) {
+        cJSON_AddItemToArray(cn, cJSON_CreateNumber(g_solo45_chip_nonces_per[c]));
+    }
     cJSON_AddBoolToObject(t, "fromSave", S.from_save);
     cJSON * pts = cJSON_AddArrayToObject(t, "points");
     for (int i = 0; i < S.n_points; i++) {

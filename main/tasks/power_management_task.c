@@ -126,7 +126,8 @@ void POWER_MANAGEMENT_add_json(void * root_v, GlobalState * GLOBAL_STATE)
     PowerManagementModule * pm = &GLOBAL_STATE->POWER_MANAGEMENT_MODULE;
     cJSON * o = cJSON_AddObjectToObject(root, "solo45Power");
     if (!o) return;
-    cJSON_AddNumberToObject(o, "sagMv", sag_mv_now);
+    // Hex 703: the guard only acts on a 5 V input; on the 12 V Hex it never acts, so report it off
+    cJSON_AddNumberToObject(o, "sagMv", in_avg > SAG_BOARD_MAX_MV ? 0 : sag_mv_now);
     cJSON_AddNumberToObject(o, "sagMhz", pm->sag_mhz);
     cJSON_AddNumberToObject(o, "inAvgMv", (int) in_avg);
     bool have_min = boot_in_min < 99999.0f;

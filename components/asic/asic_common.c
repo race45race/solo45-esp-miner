@@ -16,6 +16,7 @@ static const char * TAG = "common";
 volatile uint32_t g_solo45_dropped_nonces = 0;   // Solo45 tune12c
 volatile uint32_t g_solo45_chip_nonces = 0;      // Solo45 tune13
 volatile uint32_t g_solo45_jobs_sent = 0;        // Solo45 tune13
+volatile uint32_t g_solo45_chip_nonces_per[SOLO45_MAX_CHIPS] = {0};   // Solo45 Hex
 static char asic_chain_error[96];
 
 static void format_asic_indices(char *buffer, size_t buffer_size, int first_index, int end_index)

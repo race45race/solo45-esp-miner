@@ -164,6 +164,9 @@ void ASIC_result_task(void *pvParameters)
 
         SYSTEM_flush_note_any_nonce();   // tune12b
         g_solo45_chip_nonces++;          // tune13: the watchdog's "the chip talks" signal
+        if (asic_result->asic_nr < SOLO45_MAX_CHIPS) {
+            g_solo45_chip_nonces_per[asic_result->asic_nr]++;   // Solo45 Hex: per-chip silent watch
+        }
         uint8_t job_id = asic_result->job_id;
 
         // Snapshot the job while holding the lock. The shared slot

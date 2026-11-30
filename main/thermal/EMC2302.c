@@ -49,6 +49,9 @@ esp_err_t EMC2302_init(void)
 {
     ESP_RETURN_ON_ERROR(i2c_bitaxe_add_device(EMC2302_I2CADDR_DEFAULT, &EMC2302_dev_handle, TAG), TAG, "Failed to add device");
 
+    // TinyChipHub firmware inverts this and the setting survives a warm reboot, which would run the fan backwards.
+    ESP_RETURN_ON_ERROR(i2c_bitaxe_register_write_byte(EMC2302_dev_handle, EMC2302_PWM_POLARITY, 0x00), TAG, "Failed to set fan polarity");
+
     ESP_LOGI(TAG, "EMC2302 init");
 
     // Set the minimum fan speed measured and reported to 500 RPM
