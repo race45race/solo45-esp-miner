@@ -320,7 +320,10 @@ task_result * BM1368_process_work(GlobalState * GLOBAL_STATE)
         ESP_LOGW(TAG, "Invalid job nonce found, 0x%02X", job_id);
         return NULL;
     }
-    uint32_t rolled_version = GLOBAL_STATE->ASIC_TASK_MODULE.active_jobs[job_id]->version | version_bits;
+    // tune19 (upstream #2041): the rolled field replaces the job's bits inside the mask
+    const bm_job *rj = GLOBAL_STATE->ASIC_TASK_MODULE.active_jobs[job_id];
+    uint32_t vmask = rj->version_mask & BIP320_VERSION_ROLLING_MASK;
+    uint32_t rolled_version = (rj->version & ~vmask) | (version_bits & vmask);
     pthread_mutex_unlock(&GLOBAL_STATE->valid_jobs_lock);
 
     result.job_id = job_id;

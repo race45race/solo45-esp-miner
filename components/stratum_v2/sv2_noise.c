@@ -356,9 +356,7 @@ static bool sv2_noise_selftest(secp256k1_context *secp_ctx)
     }
 
     if (memcmp(shared_a, shared_b, 32) != 0) {
-        ESP_LOGE(TAG, "SELFTEST: shared secrets MISMATCH!");
-        ESP_LOGI(TAG, "shared_a:"); ESP_LOG_BUFFER_HEX_LEVEL(TAG, shared_a, 32, ESP_LOG_INFO);
-        ESP_LOGI(TAG, "shared_b:"); ESP_LOG_BUFFER_HEX_LEVEL(TAG, shared_b, 32, ESP_LOG_INFO);
+        ESP_LOGE(TAG, "SELFTEST: shared secrets MISMATCH!");   // tune19: secrets no longer printed
         return false;
     }
 
@@ -460,24 +458,10 @@ int sv2_noise_handshake(sv2_noise_ctx_t *ctx, esp_transport_handle_t transport,
     }
 
     // Step 8: HKDF to derive ck and temp_k
+    // (tune19, upstream #2128: never log shared, ck or temp_k: they are session key material and the log can be
+    // read over the LAN)
     uint8_t temp_k[32];
-    ESP_LOGI(TAG, "ECDH shared (first 16):");
-    ESP_LOG_BUFFER_HEX_LEVEL(TAG, shared, 16, ESP_LOG_INFO);
-    ESP_LOGI(TAG, "ck before HKDF:");
-    ESP_LOG_BUFFER_HEX_LEVEL(TAG, ctx->ck, 16, ESP_LOG_INFO);
     hkdf2(ctx->ck, shared, 32, ctx->ck, temp_k);
-
-    // DEBUG: Log all the values for comparison
-    ESP_LOGI(TAG, "h (AAD for decrypt):");
-    ESP_LOG_BUFFER_HEX_LEVEL(TAG, ctx->h, 32, ESP_LOG_INFO);
-    ESP_LOGI(TAG, "ck after HKDF:");
-    ESP_LOG_BUFFER_HEX_LEVEL(TAG, ctx->ck, 16, ESP_LOG_INFO);
-    ESP_LOGI(TAG, "temp_k for decrypt:");
-    ESP_LOG_BUFFER_HEX_LEVEL(TAG, temp_k, 32, ESP_LOG_INFO);
-    ESP_LOGI(TAG, "Ciphertext (first 32 bytes):");
-    ESP_LOG_BUFFER_HEX_LEVEL(TAG, resp + 64, 32, ESP_LOG_INFO);
-    ESP_LOGI(TAG, "MAC (last 16 of encrypted static):");
-    ESP_LOG_BUFFER_HEX_LEVEL(TAG, resp + 64 + 64, 16, ESP_LOG_INFO);
 
     // Step 9: Decrypt responder's encrypted static key (bytes 64-143 = 80 bytes)
     // 80 bytes = 64 bytes ciphertext + 16 bytes MAC

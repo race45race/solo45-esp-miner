@@ -243,9 +243,23 @@ esp_err_t receive_work(uint8_t * buffer, int buffer_size, uint64_t *out_timestam
         if (crc5(buffer + 2, buffer_size - 2) != 0) {
             ESP_LOGE(TAG, "Checksum failed on response");
             ESP_LOG_BUFFER_HEX(TAG, buffer, buffer_size);
-            // Drop only this frame (already consumed into buffer). Any later
-            // frames remain in the UART FIFO for the next call.
-            return ESP_FAIL;
+            // tune19: the preamble we matched may have been false (bytes of a cut-off frame), and the start of the
+            // next real frame can already be in this buffer. Dropping the whole buffer threw that good frame
+            // (maybe a block nonce) away too. Look for the next preamble after this one and continue from there.
+            int next = find_asic_preamble(buffer + 1, got - 1);
+            if (next >= 0) {
+                next += 1;
+                memmove(buffer, buffer + next, (size_t)(got - next));
+                got -= next;
+            } else if (buffer[got - 1] == (PREAMBLE >> 8)) {
+                buffer[0] = buffer[got - 1];   // keep a trailing 0xAA in case the 0x55 arrives next
+                got = 1;
+            } else {
+                // Nothing of a next frame in this buffer: drop just this frame (as before). Later frames stay
+                // in the UART FIFO for the next call.
+                return ESP_FAIL;
+            }
+            continue;
         }
 
         return ESP_OK;

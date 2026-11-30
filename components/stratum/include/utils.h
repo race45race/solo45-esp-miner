@@ -38,5 +38,7 @@ void url_decode(char *dst, const char *src);
 char *strdup_psram(const char *str);
 
 #define STRATUM_DEFAULT_VERSION_MASK 0x1fffe000
+// tune19: the version bits BIP-320 lets a miner roll (13-28); the chip's rolled field lives here
+#define BIP320_VERSION_ROLLING_MASK 0x1fffe000U
 
 #endif // STRATUM_UTILS_H

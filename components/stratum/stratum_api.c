@@ -788,17 +788,35 @@ int STRATUM_V1_submit_share(esp_transport_handle_t transport, int send_uid, cons
         "{\"id\":%d,\"method\":\"mining.submit\",\"params\":[\"%s\",\"%s\",\"%s\",\"%08lx\",\"%08lx\",\"%08lx\"]}\n",
         send_uid, username, job_id, extranonce_2, ntime, nonce, version_bits);
 
-    int ret = write_all(transport, submit_msg, strlen(submit_msg));
-
+    // tune19 (upstream #2085): stamp BEFORE the write. The stratum task on the other core can read the pool's
+    // reply before this task runs again; stamped afterwards, that reply found no timing and the accepted share
+    // was not counted.
     uint64_t now = esp_timer_get_time();
+    stamp_tx(send_uid, now);
     if (out_sent_time_us) {
         *out_sent_time_us = now;
     }
 
-    debug_stratum_tx(submit_msg);
-    
-    stamp_tx(send_uid, now);
+    int len = (int)strlen(submit_msg);
+    int ret = write_all(transport, submit_msg, len);
 
+    debug_stratum_tx(submit_msg);
+
+    if (ret != len) {
+        RequestTiming *timing = get_request_timing(send_uid);
+        if (timing) {
+            timing->tracking = false;   // nothing to time: the share did not go out whole
+        }
+        if (ret == 0) {
+            // tune19: nothing went out before the timeout. This used to count as sent (ret >= 0), so the share
+            // was freed and never retried. The stream is still in step, so the caller may retry on this socket.
+            ESP_LOGW(TAG, "share submit: nothing sent before the %d ms timeout", TRANSPORT_TIMEOUT_MS);
+            return STRATUM_V1_SUBMIT_NOT_SENT;
+        }
+        if (ret > 0) {
+            return -1;   // cannot happen (write_all returns len or <= 0), but never report a short write as sent
+        }
+    }
     return ret;
 }
 

@@ -417,7 +417,11 @@ task_result * BM1370_process_work(GlobalState * GLOBAL_STATE)
         }
         return NULL;
     }
-    uint32_t rolled_version = GLOBAL_STATE->ASIC_TASK_MODULE.active_jobs[job_id]->version | version_bits;
+    // tune19 (upstream #2041): the chip's rolled field REPLACES the job's bits inside the negotiated mask.
+    // ORing it in was only right while the template version had no bits inside the mask (0x20000000).
+    const bm_job *rj = GLOBAL_STATE->ASIC_TASK_MODULE.active_jobs[job_id];
+    uint32_t vmask = rj->version_mask & BIP320_VERSION_ROLLING_MASK;
+    uint32_t rolled_version = (rj->version & ~vmask) | (version_bits & vmask);
     pthread_mutex_unlock(&GLOBAL_STATE->valid_jobs_lock);
 
     result.job_id = job_id;

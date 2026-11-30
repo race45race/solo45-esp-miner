@@ -143,7 +143,19 @@ void ASIC_result_task(void *pvParameters)
             continue;
         }
 
-        uint32_t version_bits = asic_result->rolled_version ^ active_job->version;
+        // tune19 (upstream #2041, BIP-310): send the whole masked field. The pool rebuilds the version as
+        // (job_version & ~mask) | (bits & mask), so the XOR (only the changed bits) broke every share when
+        // the template version had a bit inside the mask.
+        uint32_t version_bits = asic_result->rolled_version & active_job->version_mask;
+        if (GLOBAL_STATE->network_nonce_diff > 0 && nonce_diff >= (double)GLOBAL_STATE->network_nonce_diff) {
+            // tune19: everything needed to rebuild a block by hand if it never reaches the pool
+            ESP_LOGE(TAG, "BLOCK CANDIDATE diff %.0f: job %s extranonce1 %s extranonce2 %s ntime %08" PRIx32
+                          " nonce %08" PRIx32 " version %08" PRIx32 " bits %08" PRIx32,
+                     nonce_diff, active_job->jobid ? active_job->jobid : "?",
+                     GLOBAL_STATE->extranonce_str ? GLOBAL_STATE->extranonce_str : "?",
+                     active_job->extranonce2 ? active_job->extranonce2 : "?", active_job->ntime,
+                     asic_result->nonce, asic_result->rolled_version, version_bits);
+        }
         if (nonce_diff >= active_job->pool_diff)
         {
             share_submit_item_t *item = make_submit_item(GLOBAL_STATE, active_job, asic_result,

@@ -234,6 +234,10 @@ static int submit_item(GlobalState *gs, share_submit_item_t *item)
         return -1;
     }
 
+    // tune19 (upstream #2085): mark the share in flight BEFORE the write. Marked afterwards, a fast reply read
+    // by the stratum task in between was followed by this mark, and the watchdog later saw a share "unanswered"
+    // for 45 s and reconnected for nothing.
+    stratum_watch_note_submit_sent(gs);
     uint64_t sent_time_us = 0;
     ret = STRATUM_V1_submit_share(transport, uid, item->user ? item->user : "",
                                   item->jobid ? item->jobid : "",
@@ -242,7 +246,6 @@ static int submit_item(GlobalState *gs, share_submit_item_t *item)
                                   &sent_time_us);
     stratum_watch_unlock_tx();
     if (ret >= 0) {
-        stratum_watch_note_submit_sent(gs);
         float process_time = (sent_time_us - item->asic_timestamp_us) / 1000.0f;
         gs->SYSTEM_MODULE.process_time = process_time;
         ESP_LOGI(TAG, "Processing time: %0.1f ms", process_time);
@@ -311,8 +314,21 @@ void share_submit_task(void *pvParameters)
             continue;
         }
 
-        // V1: retry on the SAME connection first (a new connection would reject
-        // the old job id). Reconnect only once this share's retries are used up.
+        // tune19: a transport error or a cut-off message means this socket is gone or out of step. Retrying on it
+        // only held the queue for up to 12 x 500 ms; the share cannot go out on a new connection either (job id
+        // and extranonce1 are per connection), so reconnect now.
+        if (ret != STRATUM_V1_SUBMIT_NOT_SENT) {
+            if (item->high_value) {
+                ESP_LOGE(TAG, "HIGH-VALUE share (diff %.1f) lost: V1 socket broke while sending it", item->nonce_diff);
+            }
+            stratum_watch_request_reconnect(gs, "V1 share submit failed");
+            share_submit_free_item(item);
+            continue;
+        }
+
+        // V1, nothing sent before the timeout: the stream is still in step, so
+        // retry on the SAME connection (a new connection would reject the old
+        // job id). Reconnect only once this share's retries are used up.
         // Do not sleep if another share is already queued: a higher-diff share
         // (possibly a block) should go out immediately.
         if (share_submit_queued_count() == 0) {

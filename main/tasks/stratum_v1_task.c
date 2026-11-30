@@ -465,6 +465,13 @@ void stratum_v1_task(void *pvParameters)
                         protocol_coordinator_notify_success();
                     } else {
                         ESP_LOGE(TAG, "Configure result rejected: %s", stratum_api_v1_message.error_str);
+                        // tune19: this pool does not allow version rolling. Do not keep the previous pool's
+                        // mask (shares would carry version bits this pool never agreed to): roll nothing.
+                        if (GLOBAL_STATE->version_mask != 0) {
+                            ESP_LOGW(TAG, "Version rolling off for this pool (was mask %08lx)", GLOBAL_STATE->version_mask);
+                            GLOBAL_STATE->version_mask = 0;
+                            GLOBAL_STATE->new_stratum_version_rolling_msg = true;
+                        }
                     }
                     break;
 
