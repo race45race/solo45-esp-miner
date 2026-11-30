@@ -1,5 +1,31 @@
 # Changelog
 
+## tune20 — source only, not released yet (2026-11-30)
+
+Contributed patch from an outside review of tune19 (which found tune19's version rolling correct for real
+mainnet blocks). In a one-day test on one of the author's Gammas since 2026-11-30 (the other 8 run tune17b).
+On top of tune19:
+
+1. `components/stratum/include/version_roll.h`: every BIP-320 / BIP-310 version-rolling rule in one header of
+   pure, host-testable functions. The BM1370 driver and asic_result_task use it; tune19's rule is unchanged.
+2. Rule check: when a nonce fails the chip's ticket difficulty, also try the OR, all-16-bit and XOR ways of
+   combining the chip's rolled field with the job version. A match (odds about 2^-40 by chance) is the version
+   the chip really hashed, and is used if the pool can rebuild it from the masked field. With today's
+   0x20000000 templates all rules give the same version, so this costs no extra hashing. Counters are logged
+   every 600 nonces as `Version check: ...`.
+3. Stratum V2 extended channels: NewExtendedMiningJob.version_rolling_allowed is honoured (it was parsed and
+   ignored, so a pool that forbids rolling would have got only invalid shares).
+4. The chip's version mask is written right before each job from that job's own mask
+   (ASIC_ensure_version_mask) and again after a chip re-init, so the chip and the result side never use
+   different masks.
+5. Diagnostic setting `solo45VrProbe` (0 = off, 1..16 = set version bit 12+N in the base version, only inside
+   the job's mask) to check the chip's rolling rule on silicon without changing what pools accept.
+
+Probe result on a BM1370 Gamma (2026-11-30, mining on the author's own pool): with the probe off, 600/600
+nonces matched the replace rule; with bit 23 set in the base version for 20 minutes, 1200, 1800 and 2400 of
+1200/1800/2400 matched it (OR, all-16, XOR and "no match" all 0) and the pool accepted every share (0 rejects);
+off again, 3000/3000. So the chip's rolled field replaces the bits inside the mask, as tune19 assumes.
+
 ## tune19 — source only, not released yet (2026-11-30)
 
 Fixes from an outside review of tune16. In a one-day test on one of the author's Gammas since 2026-11-30 (the
