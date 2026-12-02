@@ -190,7 +190,7 @@ void BM1370_set_nonce_space(double nonce_percent, float frequency, uint16_t asic
     // BM1370 has a HW errata of 134 per clock cycle
     // use 2x value overwise we can get duplicates
     int hcn_error = 2 * 134;
-    double hcn_frac = nonce_percent * (hcn_max - hcn_error);
+    double hcn_frac = nonce_percent * (hcn_max * SOLO45_HCN_FRACTION - hcn_error);   // tune22
     uint32_t hcn_register_value = (uint32_t)hcn_frac;
 
     BM1370_set_hash_counting_number(hcn_register_value);
@@ -201,7 +201,7 @@ float BM1370_send_hash_frequency(float target_freq)
     uint8_t fb_divider, refdiv, postdiv1, postdiv2;
     float frequency;
 
-    pll_get_parameters(target_freq, 160, 239, &fb_divider, &refdiv, &postdiv1, &postdiv2, &frequency);
+    pll_get_parameters_vco_limited(target_freq, 160, 239, &fb_divider, &refdiv, &postdiv1, &postdiv2, &frequency);
     
     uint8_t vdo_scale = (fb_divider * FREQ_MULT / refdiv >= 2400) ? 0x50 : 0x40;
     uint8_t postdiv = (((postdiv1 - 1) & 0xf) << 4) | ((postdiv2 - 1) & 0xf);

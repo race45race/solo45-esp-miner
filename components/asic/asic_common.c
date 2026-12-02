@@ -16,6 +16,11 @@ static const char * TAG = "common";
 volatile uint32_t g_solo45_dropped_nonces = 0;   // Solo45 tune12c
 volatile uint32_t g_solo45_chip_nonces = 0;      // Solo45 tune13
 volatile uint32_t g_solo45_jobs_sent = 0;        // Solo45 tune13
+volatile uint32_t g_solo45_uart_crc_fail = 0;    // Solo45 tune22: response frames with a bad CRC5
+volatile uint32_t g_solo45_uart_resync = 0;      // Solo45 tune22: preamble resyncs (bytes skipped before 0xAA55)
+volatile uint32_t g_solo45_uart_partial = 0;     // Solo45 tune22: frames cut off (fewer bytes than a frame arrived)
+volatile uint32_t g_solo45_dup_nonces = 0;       // Solo45 tune22: same job/nonce/version returned twice
+volatile uint32_t g_solo45_uart_baud = 0;        // Solo45 tune22: ESP32 UART rate used with the chip(s)
 static char asic_chain_error[96];
 
 static void format_asic_indices(char *buffer, size_t buffer_size, int first_index, int end_index)
@@ -206,6 +211,7 @@ esp_err_t receive_work(uint8_t * buffer, int buffer_size, uint64_t *out_timestam
                 // Partial/garbage bytes and no more arrived — drop the partial
                 // local copy only. Leave anything still in the FIFO alone.
                 if (got > 0) {
+                    g_solo45_uart_partial++;   // tune22
                     ESP_LOGW(TAG, "Incomplete UART frame (%d bytes), resyncing without flush", got);
                 }
                 return ESP_FAIL;
@@ -227,6 +233,7 @@ esp_err_t receive_work(uint8_t * buffer, int buffer_size, uint64_t *out_timestam
         }
 
         if (pre > 0) {
+            g_solo45_uart_resync++;   // tune22
             ESP_LOGW(TAG, "UART preamble resync: discarded %d byte(s)", pre);
             memmove(buffer, buffer + pre, (size_t)(got - pre));
             got -= pre;
@@ -241,6 +248,7 @@ esp_err_t receive_work(uint8_t * buffer, int buffer_size, uint64_t *out_timestam
         }
 
         if (crc5(buffer + 2, buffer_size - 2) != 0) {
+            g_solo45_uart_crc_fail++;   // tune22
             ESP_LOGE(TAG, "Checksum failed on response");
             ESP_LOG_BUFFER_HEX(TAG, buffer, buffer_size);
             // tune19: the preamble we matched may have been false (bytes of a cut-off frame), and the start of the

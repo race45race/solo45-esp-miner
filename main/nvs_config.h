@@ -94,6 +94,7 @@ typedef enum {
     NVS_CONFIG_SOLO45_VR_PROBE,     // tune20: version-rolling probe bit 1..16 (bit 12+N), 0 = off
     NVS_CONFIG_SOLO45_TUNE_MAX_ERR100, // tune14: error limit in hundredths of a percent (0 = use the old setting / 0.65%)
     NVS_CONFIG_SOLO45_SAG_MV,       // tune15: power-sag guard line in mV (0 = off)
+    NVS_CONFIG_SOLO45_UART_EXACT,   // tune22: run the ESP32 UART at the chip's real fast rate (1 = on, 0 = 1,000,000 as before)
     NVS_CONFIG_COUNT
 } NvsConfigKey;
 

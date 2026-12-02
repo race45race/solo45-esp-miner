@@ -16,6 +16,23 @@ static inline void asic_init_core_register_delay(void)
 
 static const double NONCE_SPACE = 4294967296.0; //  2^32
 
+// tune22: share of a core's half nonce range that the hash counting number (register 0x10) covers.
+// Bitmain's own firmware uses 80 % (bm13xx-rs bm13xx-asic/src/hash_counting.rs, checked against S21, S21 Pro
+// and S21 XP dumps); ESP-Miner used 100 % (BM1368) or 100 % minus 268 cycles (BM1370). A shorter count only
+// moves a core to its next version a little earlier; a longer one lets it run past its range (repeated work).
+#define SOLO45_HCN_FRACTION 0.80
+
+// tune22: the BM1366/BM1368/BM1370 fast UART runs at CLKI / (8 x (BT8D + 1)), BT8D = bits 15:8 of register 0x28
+// (bm13xx-rs bm13xx-asic/src/register/fast_uart.rs; bm1370/src/lib.rs set_baudrate_next). The reset value
+// 0x0130_1A00 (BT8D 26) gives 25 MHz / 216 = 115,741 baud, the chips' 115200. ESP-Miner writes 0x1130_0200
+// (BT8D 2): 25 MHz / 24 = 1,041,667 baud, while the ESP32 side was set to 1,000,000 (4.2 % apart).
+#define SOLO45_BM13XX_CLKI_HZ 25000000u
+static inline uint32_t solo45_bm13xx_uart_baud(uint32_t clki_hz, uint8_t bt8d)
+{
+    uint32_t div = 8u * ((uint32_t) bt8d + 1u);
+    return (clki_hz + div / 2u) / div;
+}
+
 typedef enum
 {
     REGISTER_INVALID = 0,
@@ -65,5 +82,11 @@ extern volatile uint32_t g_solo45_dropped_nonces;
 // Solo45 tune13: every nonce read back from the chip(s), and every job written to them
 extern volatile uint32_t g_solo45_chip_nonces;
 extern volatile uint32_t g_solo45_jobs_sent;
+// Solo45 tune22: chip link health (see solo45Link in /api/system/info)
+extern volatile uint32_t g_solo45_uart_crc_fail;
+extern volatile uint32_t g_solo45_uart_resync;
+extern volatile uint32_t g_solo45_uart_partial;
+extern volatile uint32_t g_solo45_dup_nonces;
+extern volatile uint32_t g_solo45_uart_baud;
 
 #endif /* ASIC_COMMON_H_ */

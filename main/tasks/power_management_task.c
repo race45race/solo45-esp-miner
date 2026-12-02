@@ -582,6 +582,10 @@ void POWER_MANAGEMENT_task(void * pvParameters)
             power_management->frequency_value = asic_frequency;
             power_management->expected_hashrate = expected_hashrate(GLOBAL_STATE);
 
+            // tune22: going up, shorten the hash counting number first (see ASIC_set_nonce_space_for_frequency)
+            if (asic_frequency > power_management->actual_frequency) {
+                ASIC_set_nonce_space_for_frequency(GLOBAL_STATE, asic_frequency);
+            }
             ASIC_set_frequency(GLOBAL_STATE);
             ASIC_set_nonce_space(GLOBAL_STATE);
             

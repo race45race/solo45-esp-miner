@@ -169,10 +169,19 @@ void ASIC_set_frequency(GlobalState * GLOBAL_STATE)
 
 void ASIC_set_nonce_space(GlobalState * GLOBAL_STATE)
 {
+    ASIC_set_nonce_space_for_frequency(GLOBAL_STATE, GLOBAL_STATE->POWER_MANAGEMENT_MODULE.actual_frequency);
+}
+
+// tune22: the hash counting number depends on the clock. Before a ramp UP it is programmed for the new (higher)
+// clock, so it is never too long while the clock climbs (too short is harmless).
+void ASIC_set_nonce_space_for_frequency(GlobalState * GLOBAL_STATE, float frequency)
+{
     float nonce_percent = 1.0;
     int cores = GLOBAL_STATE->DEVICE_CONFIG.family.asic.core_count;
     int asic_count = GLOBAL_STATE->DEVICE_CONFIG.family.asic_count;
-    float frequency = GLOBAL_STATE->POWER_MANAGEMENT_MODULE.actual_frequency;
+    if (frequency <= 0) {
+        return;
+    }
 
     switch (GLOBAL_STATE->DEVICE_CONFIG.family.asic.id) {
         case BM1397:

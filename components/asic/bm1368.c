@@ -147,7 +147,7 @@ void BM1368_set_nonce_space(double nonce_percent, float frequency, uint16_t asic
     // HCN hash counting number (the size of the nonce space)
     float hcn_space = (float)NONCE_SPACE / cores_up / asic_count_up;
     double hcn_max = hcn_space * (double)FREQ_MULT / frequency * 0.5f; 
-    double hcn_frac = nonce_percent * hcn_max;
+    double hcn_frac = nonce_percent * hcn_max * SOLO45_HCN_FRACTION;   // tune22
     uint32_t hcn_register_value = (uint32_t)hcn_frac;
 
     BM1368_set_hash_counting_number(hcn_register_value);
@@ -158,7 +158,7 @@ float BM1368_send_hash_frequency(float target_freq)
     uint8_t fb_divider, refdiv, postdiv1, postdiv2;
     float new_freq;
     
-    pll_get_parameters(target_freq, 144, 235, &fb_divider, &refdiv, &postdiv1, &postdiv2, &new_freq);
+    pll_get_parameters_vco_limited(target_freq, 144, 235, &fb_divider, &refdiv, &postdiv1, &postdiv2, &new_freq);
 
     uint8_t vdo_scale = (fb_divider * FREQ_MULT / refdiv >= 2400) ? 0x50 : 0x40;
     uint8_t postdiv = (((postdiv1 - 1) & 0xf) << 4) | ((postdiv2 - 1) & 0xf);

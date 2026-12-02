@@ -138,6 +138,7 @@ static Settings settings[NVS_CONFIG_COUNT] = {
     [NVS_CONFIG_SOLO45_VR_PROBE]                       = {.nvs_key_name = "s45vrprobe",      .type = TYPE_U16,   .default_value = {.u16 = 0},                                           .rest_name = "solo45VrProbe",                      .min = 0,  .max = 16},
     [NVS_CONFIG_SOLO45_TUNE_MAX_ERR100]                = {.nvs_key_name = "s45tuneerr100",   .type = TYPE_U16,   .default_value = {.u16 = 0},                                           .rest_name = "solo45TuneMaxErr100",                .min = 0,  .max = 500},
     [NVS_CONFIG_SOLO45_SAG_MV]                         = {.nvs_key_name = "s45sagmv",        .type = TYPE_U16,   .default_value = {.u16 = 4900},                                        .rest_name = "solo45SagMv",                        .min = 0,  .max = 5200},
+    [NVS_CONFIG_SOLO45_UART_EXACT]                     = {.nvs_key_name = "s45uartexact",    .type = TYPE_U16,   .default_value = {.u16 = 1},                                           .rest_name = "solo45UartExact",                    .min = 0,  .max = 1},
 };
 
 Settings *nvs_config_get_settings(NvsConfigKey key)

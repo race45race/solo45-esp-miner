@@ -21,6 +21,7 @@ void ASIC_set_version_mask(GlobalState * GLOBAL_STATE, uint32_t mask);
 void ASIC_ensure_version_mask(GlobalState * GLOBAL_STATE, uint32_t mask);   // tune20
 void ASIC_set_frequency(GlobalState * GLOBAL_STATE);
 void ASIC_set_nonce_space(GlobalState * GLOBAL_STATE);
+void ASIC_set_nonce_space_for_frequency(GlobalState * GLOBAL_STATE, float frequency);   // tune22
 double ASIC_get_asic_job_frequency_ms(GlobalState * GLOBAL_STATE);
 void ASIC_read_registers(GlobalState * GLOBAL_STATE);
 esp_err_t ASIC_get_domain_measurement(GlobalState * GLOBAL_STATE, uint8_t asic_nr,
