@@ -1,5 +1,32 @@
 # Changelog
 
+## tune22b — source only, not released yet (2026-12-02)
+
+Contributed patch from an outside review, built and checked by the author. Chip-link and PLL details taken
+from [bm13xx-rs](https://github.com/GPTechinno/bm13xx-rs) by GPTechinno (MIT OR Apache-2.0; ideas and
+constants only, no code copied; compared at 8de5f56). In test on two of the author's Gammas since
+2026-12-02 (the same source ran on one Gamma for ~8 h before that: 0 rejects, 0 CRC failures, 0 duplicate
+nonces in 17,470 chip nonces). On top of tune21:
+
+1. Hash counting number (register 0x10) at 80 % of a core's share of the nonce range, the value Bitmain's
+   own firmware uses (bm13xx-rs `hash_counting.rs`, checked against S21 / S21 Pro / S21 XP dumps); ESP-Miner
+   used 100 % (BM1368) or 100 % minus 268 cycles (BM1370). Too long lets a core run past its range (repeated
+   work); too short only moves it to the next version a little earlier. Before a clock ramp up it is set for
+   the new, higher clock first.
+2. PLL search (BM1366/BM1368/BM1370) keeps the VCO at or under 3200 MHz, and at or under 3125 MHz with
+   refdiv 1 (bm13xx-rs `pll.rs`). The old search picked refdiv 1 for some targets, putting the VCO at
+   4.3-4.5 GHz; e.g. on a BM1370 869 MHz now gives 870.8 MHz (VCO 2612) and 906 gives 904.2 (VCO 2712). Most
+   targets are unchanged; falls back to the old search if nothing fits.
+3. ESP32 UART at the chip's real fast rate: the drivers set BT8D = 2 in register 0x28, so the chip runs at
+   25 MHz / 24 = 1,041,667 baud, while the ESP32 side was set to 1,000,000 (4 % apart). New setting
+   `solo45UartExact` (1 = match the chip, default; 0 = 1,000,000 as before).
+4. `/api/system/info` gets `solo45Link` (since boot): `uartBaud`, `crcFail`, `resync`, `partial`,
+   `dupNonces` (same job/nonce/version returned twice within the last 64 results) and `chipNonces`, plus
+   `solo45UartExact`.
+
+The same change for the TinyChipHub BitaxeHex 703 is on the `hex703` branch (tag `hex703-tune22b`); it has
+not run on a Hex yet.
+
 ## tune21 — beta 2 release (2026-11-30)
 
 Released as **tune21 beta 2** (files in `releases/tune21-beta2`): it includes every change below since
