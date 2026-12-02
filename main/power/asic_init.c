@@ -7,6 +7,7 @@
 #include "asic_common.h"
 #include "serial.h"
 #include "asic_reset.h"
+#include "nvs_config.h"   // tune22: solo45UartExact
 
 static const char *TAG = "asic_init";
 
@@ -88,11 +89,21 @@ uint8_t asic_initialize(GlobalState *GLOBAL_STATE, asic_init_mode_t mode, uint32
     }
 
     int max_baud = ASIC_set_max_baud(GLOBAL_STATE);
+    // tune22: the BM1366/68/70 drivers set BT8D = 2 (0x28 = 0x11300200), i.e. 25 MHz / 24 = 1,041,667 baud, and
+    // return 1,000,000. Match the chip unless solo45UartExact = 0.
+    if (max_baud == 1000000 &&
+        (GLOBAL_STATE->DEVICE_CONFIG.family.asic.id == BM1366 || GLOBAL_STATE->DEVICE_CONFIG.family.asic.id == BM1368 ||
+         GLOBAL_STATE->DEVICE_CONFIG.family.asic.id == BM1370) &&
+        nvs_config_get_u16(NVS_CONFIG_SOLO45_UART_EXACT) != 0) {
+        max_baud = (int) solo45_bm13xx_uart_baud(SOLO45_BM13XX_CLKI_HZ, 2);
+        ESP_LOGI(TAG, "UART at the chip's own rate: %d baud (solo45UartExact=1)", max_baud);
+    }
     if (max_baud == 0 || SERIAL_set_baud(max_baud) != ESP_OK) {
         GLOBAL_STATE->SYSTEM_MODULE.asic_status = "ASIC UART configuration failed";
         ESP_LOGE(TAG, "Failed to configure ASIC UART");
         return 0;
     }
+    g_solo45_uart_baud = (uint32_t) max_baud;   // tune22
     SERIAL_clear_buffer();
 
     GLOBAL_STATE->ASIC_initalized = true;

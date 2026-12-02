@@ -21,6 +21,7 @@
 #include "stratum_watch.h"
 #include <inttypes.h>
 #include "version_roll.h"
+#include "solo45_dup.h"
 
 static const char *TAG = "asic_result";
 
@@ -138,6 +139,8 @@ static share_submit_item_t *make_submit_item(GlobalState *GLOBAL_STATE, bm_job *
     return item;
 }
 
+static solo45_dup_ring_t s_dup_ring;   // tune22: only touched by ASIC_result_task
+
 void ASIC_result_task(void *pvParameters)
 {
     GlobalState *GLOBAL_STATE = (GlobalState *)pvParameters;
@@ -188,6 +191,14 @@ void ASIC_result_task(void *pvParameters)
                 ESP_LOGW(TAG, "Invalid job nonce found, 0x%02X (%lu dropped so far)", job_id, (unsigned long) dropped);
             }
             continue;
+        }
+        // tune22: count a chip returning the same result twice (measurement only; handled as before)
+        if (solo45_dup_check_add(&s_dup_ring, job_id, asic_result->nonce, asic_result->rolled_version)) {
+            uint32_t dups = ++g_solo45_dup_nonces;
+            if ((dups & 15) == 1) {
+                ESP_LOGW(TAG, "Duplicate nonce %08" PRIX32 " ver %08" PRIX32 " job 0x%02X (%lu so far)",
+                         asic_result->nonce, asic_result->rolled_version, job_id, (unsigned long) dups);
+            }
         }
         bm_job active_job_snapshot = *GLOBAL_STATE->ASIC_TASK_MODULE.active_jobs[job_id];
         active_job_snapshot.jobid = active_job_snapshot.jobid ? strdup(active_job_snapshot.jobid) : NULL;

@@ -20,6 +20,7 @@
 #include "stratum_v2_task.h"
 #include "asic.h"
 #include "autotune_task.h"
+#include "asic_common.h"   // tune22: solo45Link counters
 
 
 static const char *get_reset_reason_str(esp_reset_reason_t reason)
@@ -114,6 +115,17 @@ static void system_api_add_telemetry(cJSON *root, GlobalState *g) {
     cJSON_AddNumberToObject(root, "solo45FlushMode", nvs_config_get_u16(NVS_CONFIG_SOLO45_FLUSH_MODE));
     cJSON_AddNumberToObject(root, "solo45VrProbe", nvs_config_get_u16(NVS_CONFIG_SOLO45_VR_PROBE));
     cJSON_AddNumberToObject(root, "solo45SagMv", nvs_config_get_u16(NVS_CONFIG_SOLO45_SAG_MV));
+    cJSON_AddNumberToObject(root, "solo45UartExact", nvs_config_get_u16(NVS_CONFIG_SOLO45_UART_EXACT));
+    // tune22: chip link health since boot
+    cJSON *link = cJSON_AddObjectToObject(root, "solo45Link");
+    if (link) {
+        cJSON_AddNumberToObject(link, "uartBaud", g_solo45_uart_baud);
+        cJSON_AddNumberToObject(link, "crcFail", g_solo45_uart_crc_fail);
+        cJSON_AddNumberToObject(link, "resync", g_solo45_uart_resync);
+        cJSON_AddNumberToObject(link, "partial", g_solo45_uart_partial);
+        cJSON_AddNumberToObject(link, "dupNonces", g_solo45_dup_nonces);
+        cJSON_AddNumberToObject(link, "chipNonces", g_solo45_chip_nonces);
+    }
     POWER_MANAGEMENT_add_json(root, g);
     AUTOTUNE_add_json(root);
     SYSTEM_flush_add_json(root);
